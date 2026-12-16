@@ -54,6 +54,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A release published by hand (gh release create also pushes the tag)
+          # is kept as it is: its ZIP is the file that was uploaded to WordPress.org.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists, nothing to publish."
+            exit 0
+          fi
           cp "dist/qartvelo-guard-$VERSION.zip" dist/qartvelo-guard.zip
           gh release create "$GITHUB_REF_NAME" \
             --title "Qartvelo Guard $VERSION" \
