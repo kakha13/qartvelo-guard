@@ -2,9 +2,9 @@
 Contributors: kakha13
 Tags: security, malware scanner, file integrity, upload, quarantine
 Requires at least: 6.2
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.2.0
+Stable tag: 1.2.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -93,7 +93,7 @@ Only if you opt in. The setup wizard (Alerts step) and Settings > General offer 
 
 = Where are held files kept? =
 
-In a private folder inside the uploads folder: wp-content/uploads/qartvelo-guard/ followed by a random 32 character folder name, so no file in it has a guessable address. Apache, LiteSpeed and IIS also refuse web access through the deny files the plugin writes; nginx ignores those files, so there the random folder name keeps the data private, both folders contain an index.php against folder listings, and Settings > Advanced shows an nginx rule plus a one-click move of the folder outside the web root. Held files inside have random or content-hash names ending in .bin and cannot run as code. Sites upgraded from an older version (wp-content/wpcybersec before 1.1.0, or uploads/qartvelo-guard without the random name in 1.1.0) are moved to this layout the next time an administrator opens the plugin.
+In a private folder inside the uploads folder: wp-content/uploads/qartvelo-guard/ followed by a random 32 character folder name, so no file in it has a guessable address. Apache, LiteSpeed and IIS also refuse web access through the deny files the plugin writes; nginx ignores those files, so there the random folder name keeps the data private, both folders contain an index.php against folder listings, and Settings > Advanced shows an nginx rule plus a one-click move of the folder outside the web root. Held files inside are stored gzip-compressed under random or content-hash names, so they cannot run as code; Download on the Reports page gives you the original file. Sites upgraded from an older version (wp-content/wpcybersec before 1.1.0, or uploads/qartvelo-guard without the random name in 1.1.0) are moved to this layout the next time an administrator opens the plugin.
 
 == External services ==
 
@@ -104,7 +104,7 @@ The plugin connects to the services below. It sends no personal data, no site co
 * **WordPress.org core package** (downloads.wordpress.org, api.wordpress.org): only when an administrator starts "Reinstall WordPress core". WordPress's own updater then downloads the official package of the installed version and reports the outcome of the update to WordPress.org, exactly as it does when you press Re-install on Dashboard > Updates. Sent: the WordPress version and language in the address, and what WordPress sends with every core update. [Privacy policy](https://wordpress.org/about/privacy/)
 * **WordPress.org Subversion** (core.svn.wordpress.org, plugins.svn.wordpress.org): when you open the "What changed" view of a core file or a WordPress.org plugin file, the original file is downloaded for the comparison and checked against the official checksum. Sent: the file path, the plugin slug and the version. [Privacy policy](https://wordpress.org/about/privacy/)
 * **Your webhook URL** (optional, Slack, Discord, Microsoft Teams or any service you choose): when you enter one, alerts are posted there. Sent: the site name, the number of held files and threats, the names and paths of the files concerned and a link to the Reports page. Nothing is sent unless you enter a URL; the terms and privacy policy of the service you choose apply.
-* **Your own site** (loopback requests): the early guard live test, the uploads folder test and the data folder test request pages and test files of this same site. They do not leave your server's own address.
+* **Your own site** (loopback requests): the early guard live test and the data folder test request pages and test files of this same site. They do not leave your server's own address.
 * **Qartvelo Company statistics** (qartvelo.com), only if you opt in: off by default and nothing is sent before you turn on "Help improve Qartvelo Guard" in the setup wizard (Alerts step) or in Settings > General. Sent to https://qartvelo.com/api/qartvelo-guard/stats when you turn it on, then once a week, when the plugin is deactivated or deleted, and one last time when you turn it off. Sent: a random install ID, the event, the site address and name, the versions of the plugin, WordPress and PHP, the plugin database version, the site language, whether it is a multisite network and how many sites it has, the web server type and detected hosting panel, the protection level and upload, install and new-file settings, whether ClamAV is on, Linux Malware Detect is installed and the early guard is active, rounded counts of files monitored, items waiting and threats from the last scan, the time of the last scan, and once a signing key that proves later messages come from the same site. Never sent: email addresses, user names, file names or paths, visitor IP addresses, keys or passwords, or site content. Turn it off in Settings > General at any time; the constant `WPCYBERSEC_DISABLE_STATS` switches it off for good. [Privacy policy](https://qartvelo.com/qartvelo-guard/docs/privacy-and-external-services), [Terms of use](https://qartvelo.com/qartvelo-guard/docs/terms)
 
 Host names that are not connections: the database scan contains a list of well-known script and image hosts (for example www.googletagmanager.com, connect.facebook.net, js.stripe.com, www.gstatic.com, s.imgur.com). It only compares the addresses of scripts it finds in your database with this list, to tell common embeds from injected code. The plugin never connects to these hosts and never loads anything from them.
@@ -125,6 +125,14 @@ Data kept on your site: for every held file the plugin records the uploading use
 8. Recent changes: every recently modified code file and what explains the change.
 
 == Changelog ==
+
+= 1.2.1 =
+* Held files are stored gzip-compressed in the plugin's data folder (uploads/qartvelo-guard), by the early guard too. Copies held by older versions are converted in the background after the update. Download, the file view and approving work as before.
+* Backups of wp-config.php are stored gzip-compressed (.bak.gz). Older plain backups are converted the next time an administrator opens a Qartvelo Guard page.
+* "Block PHP in the uploads folder" is now instructions only: the plugin no longer writes to the uploads/.htaccess file and no longer places a PHP test file in the uploads folder. Settings > Advanced > Web server shows the lines to add by hand. Rules added before stay in place, also when the plugin is deleted.
+* WordPress folders (wp-content, plugins, must-use plugins, languages) are now located through WordPress's own functions instead of its path constants.
+* WP-CLI: "wp wpcybersec allowlist add" takes --executable instead of --exec, which WP-CLI 3 reserves for itself.
+* Tested with WordPress 7.2.
 
 = 1.2.0 =
 * Requires WordPress 6.2 or newer.
@@ -206,6 +214,9 @@ Data kept on your site: for every held file the plugin records the uploading use
 * Optional, opt-in usage statistics for the developer, off by default.
 
 == Upgrade Notice ==
+
+= 1.2.1 =
+Held files and wp-config.php backups are now stored compressed. The plugin no longer writes to uploads/.htaccess: add the PHP blocking lines by hand from Settings > Advanced > Web server.
 
 = 1.2.0 =
 Requires WordPress 6.2. The bin/cron.php runner is removed: if your server's crontab starts it, replace those lines with the ones shown in Settings > Advanced > Real cron.

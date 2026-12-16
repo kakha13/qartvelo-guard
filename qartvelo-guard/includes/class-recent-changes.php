@@ -183,7 +183,7 @@ class Recent_Changes {
 		$abs  = Paths::abs( rtrim( (string) $prefix, '/' ) );
 		$core = untrailingslashit( Paths::wp_root() );
 		$roots = array(
-			array( 'plugin', WP_PLUGIN_DIR ),
+			array( 'plugin', Paths::plugins_dir() ),
 			array( 'theme', get_theme_root() ),
 		);
 		// Every theme folder WordPress knows (register_theme_directory()).
@@ -202,13 +202,13 @@ class Recent_Changes {
 				);
 			}
 		}
-		if ( 0 === strpos( $abs . '/', untrailingslashit( wp_normalize_path( WP_LANG_DIR ) ) . '/' ) ) {
+		if ( 0 === strpos( $abs . '/', Paths::lang_dir() ) ) {
 			return array(
 				'kind' => 'translation',
 				'name' => __( 'Translations', 'qartvelo-guard' ),
 			);
 		}
-		$in_core = 0 === strpos( $abs . '/', $core . '/wp-admin/' ) || 0 === strpos( $abs . '/', $core . '/' . WPINC . '/' ) || dirname( $abs ) === $core;
+		$in_core = 0 === strpos( $abs . '/', $core . '/wp-admin/' ) || 0 === strpos( $abs . '/', Paths::includes_dir() ) || dirname( $abs ) === $core;
 		if ( $in_core ) {
 			return array(
 				'kind' => 'core',

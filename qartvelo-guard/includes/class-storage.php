@@ -132,7 +132,7 @@ class Storage {
 	 * @return string
 	 */
 	public function legacy_dir() {
-		return untrailingslashit( wp_normalize_path( WP_CONTENT_DIR ) ) . '/wpcybersec';
+		return Paths::content_dir() . 'wpcybersec';
 	}
 
 	/**
@@ -440,8 +440,9 @@ class Storage {
 	 * example uploads/qartvelo-guard/k3v9.../. The deny files written by
 	 * protect() work on Apache, LiteSpeed and IIS; nginx ignores them, so the
 	 * random name keeps every path unguessable there, and both folders hold an
-	 * index.php so they cannot be listed. Inside, held files have random or
-	 * content-hash names ending in .bin.
+	 * index.php so they cannot be listed. Inside, held files are
+	 * gzip-compressed, with random or content-hash names ending in .gz (.bin,
+	 * uncompressed, before 1.2.1).
 	 *
 	 * @return string '' when WordPress cannot report the uploads folder.
 	 */

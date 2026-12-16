@@ -366,16 +366,12 @@ class Core_Repair {
 
 	/**
 	 * How WordPress core is installed: standard, composer (Bedrock, a Composer
-	 * package), symlink (wp-admin or wp-includes is a link) or custom (WPINC
-	 * renamed).
+	 * package) or symlink (wp-admin or wp-includes is a link).
 	 *
 	 * @return string
 	 */
 	public static function layout() {
 		$abs = Paths::wp_root();
-		if ( 'wp-includes' !== WPINC ) {
-			return 'custom';
-		}
 		foreach ( self::DIRS as $dir ) {
 			if ( @is_link( $abs . $dir ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
 				return 'symlink';
@@ -453,8 +449,6 @@ class Core_Repair {
 				return $no( 'composer', __( 'WordPress core is installed with Composer here. Reinstall it with Composer (see the steps), not with the WordPress updater.', 'qartvelo-guard' ) );
 			case 'symlink':
 				return $no( 'symlink', __( 'wp-admin or wp-includes is a symbolic link on this server (a shared or managed core), so it is not reinstalled from WordPress.', 'qartvelo-guard' ) );
-			case 'custom':
-				return $no( 'custom', __( 'This site renames the wp-includes folder (WPINC), which the official package does not.', 'qartvelo-guard' ) );
 		}
 		$host = $plugin->hosting ? $plugin->hosting->manages_core() : '';
 		if ( '' !== $host ) {
@@ -675,7 +669,7 @@ class Core_Repair {
 		$config  = Config_Editor::path();
 		$cfg     = ( '' !== $config && wp_normalize_path( dirname( $config ) ) !== $abs ) ? '../wp-config.php' : 'wp-config.php';
 		// The commands run inside the WordPress folder: wp-content by its name there when it is directly inside, else by its full path.
-		$content = untrailingslashit( wp_normalize_path( WP_CONTENT_DIR ) );
+		$content = untrailingslashit( Paths::content_dir() );
 		$content = Sysadmin_Tools::shell_arg( dirname( $content ) === $abs ? basename( $content ) : $content );
 		$names   = implode( ' ', array_map( array( Sysadmin_Tools::class, 'shell_arg' ), $roots ) );
 		$lines   = array(

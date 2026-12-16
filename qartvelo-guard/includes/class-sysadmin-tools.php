@@ -45,7 +45,7 @@ class Sysadmin_Tools {
 	const LEVEL_IGNORE = array( 'notify_mode' );
 
 	/** Wizard quick actions that may be posted with wpcs_do. */
-	const WIZARD_ACTIONS = array( 'write_htaccess', 'probe', 'send_test', 'recommended_uploads' );
+	const WIZARD_ACTIONS = array( 'probe', 'send_test', 'recommended_uploads' );
 
 	/** Average uploads a day above which holding every upload means a lot of approvals. */
 	const BUSY_UPLOADS_PER_DAY = 15;
@@ -59,7 +59,7 @@ class Sysadmin_Tools {
 		add_action( 'in_admin_header', array( $this, 'quiet_wizard_notices' ), 1 );
 		add_filter( 'admin_body_class', array( $this, 'body_class' ) );
 
-		$handlers = array( 'wizard', 'save_settings', 'guard', 'export', 'import', 'write_htaccess', 'test_email', 'snapshots_clear', 'cgav' );
+		$handlers = array( 'wizard', 'save_settings', 'guard', 'export', 'import', 'test_email', 'snapshots_clear', 'cgav' );
 		foreach ( $handlers as $handler ) {
 			add_action( 'admin_post_wpcybersec_' . $handler, array( $this, 'handle_' . $handler ) );
 		}
@@ -815,7 +815,7 @@ class Sysadmin_Tools {
 		if ( $storage->is_in_webroot( $dir ) ) {
 			$check['status'] = 'warn';
 			/* translators: %s: folder path */
-			$check['detail'] = sprintf( __( '%s is writable but inside the web root. Held files have random .bin names and deny rules, but a folder outside the web root is safer.', 'qartvelo-guard' ), $dir );
+			$check['detail'] = sprintf( __( '%s is writable but inside the web root. Held files are stored compressed, under random names and deny rules, but a folder outside the web root is safer.', 'qartvelo-guard' ), $dir );
 			$check['fix']    = __( 'For system administrators: move it outside the web root with this line in wp-config.php.', 'qartvelo-guard' );
 			$snippet         = $this->data_dir_snippet();
 			$check['code']   = $snippet['config'];
@@ -872,84 +872,67 @@ class Sysadmin_Tools {
 	}
 
 	/**
-	 * @param bool $fresh Ignore cached probe results (live probe only runs on request).
+	 * Whether PHP is blocked in the uploads folder, from read-only information:
+	 * the rules in uploads/.htaccess on Apache and LiteSpeed. The plugin never
+	 * writes into the shared uploads folder and never runs a test file there,
+	 * so on other servers it can only show the rule to add by hand.
+	 *
+	 * @param bool $fresh Unused: this check reads files only.
 	 * @return array
 	 */
 	private function check_uploads_php( $fresh = false ) {
-		unset( $fresh ); // The live PHP probe only runs when the administrator asks for it.
+		unset( $fresh );
 		$check  = array(
 			'id'    => 'uploads_php',
 			'label' => __( 'Uploads folder blocks PHP', 'qartvelo-guard' ),
 		);
 		$server = self::server_type();
-		$cached = $this->cached_probe( 'uploads_php' );
-
-		if ( $cached && 'executed' === $cached['result'] ) {
-			$check['status'] = 'fail';
-			$check['detail'] = __( 'Live test: a PHP file placed in the uploads folder was executed. A backdoor uploaded there would run.', 'qartvelo-guard' );
-			if ( 'nginx' === $server ) {
-				$check['fix']  = __( 'Add this rule to the nginx server block, then run the test again.', 'qartvelo-guard' );
-				$check['code'] = self::nginx_uploads_rule();
-			} else {
-				$check['fix']     = __( 'Write the blocking rule to uploads/.htaccess, then run the test again.', 'qartvelo-guard' );
-				$check['actions'] = array( 'write_htaccess', 'probe' );
-			}
-			return $check;
-		}
-		if ( $cached && 'blocked' === $cached['result'] ) {
-			$check['status'] = 'pass';
-			if ( $cached['code'] ) {
-				/* translators: %d: HTTP status code */
-				$check['detail'] = sprintf( __( 'Live test: PHP files in the uploads folder do not run (HTTP %d).', 'qartvelo-guard' ), $cached['code'] );
-			} else {
-				$check['detail'] = __( 'Live test: PHP files in the uploads folder do not run.', 'qartvelo-guard' );
-			}
-			return $check;
-		}
-
 		$status = $this->uploads_htaccess_status();
+		$label  = self::uploads_htaccess_label();
+
 		if ( 'litespeed' === $server && 'openlitespeed' === Guard_Manager::litespeed_edition() ) {
 			// OpenLiteSpeed only reads rewrite rules from .htaccess: a deny block proves nothing there.
-			$check['status']  = 'info';
-			$check['detail']  = __( 'This server runs OpenLiteSpeed, which reads only rewrite rules from .htaccess files, so a rule in uploads/.htaccess may not stop PHP. Run the live test to see whether PHP runs in uploads.', 'qartvelo-guard' );
-			$check['fix']     = __( 'If it does: in WebAdmin open Virtual Hosts > this site > Context and add a context that denies access to .php files in the uploads folder, or ask your host.', 'qartvelo-guard' );
-			$check['actions'] = array( 'probe' );
+			$check['status'] = 'info';
+			$check['detail'] = __( 'This server runs OpenLiteSpeed, which reads only rewrite rules from .htaccess files, so a rule in uploads/.htaccess may not stop PHP. The plugin cannot see the server configuration, so it cannot confirm that PHP is blocked in uploads.', 'qartvelo-guard' );
+			$check['fix']    = __( 'In WebAdmin open Virtual Hosts > this site > Context and add a context that denies access to .php files in the uploads folder, or ask your host.', 'qartvelo-guard' );
 			return $check;
 		}
 		if ( in_array( $server, array( 'apache', 'litespeed' ), true ) ) {
 			if ( 'ours' === $status ) {
 				$check['status'] = 'pass';
-				$check['detail'] = __( 'Blocked by the Qartvelo Guard rules in uploads/.htaccess.', 'qartvelo-guard' );
+				/* translators: %s: file path */
+				$check['detail'] = sprintf( __( '%s contains the Qartvelo Guard rules that stop PHP from running in the uploads folder.', 'qartvelo-guard' ), $label );
 			} elseif ( 'other' === $status ) {
 				$check['status'] = 'pass';
-				$check['detail'] = __( 'uploads/.htaccess contains rules that block PHP.', 'qartvelo-guard' );
+				/* translators: %s: file path */
+				$check['detail'] = sprintf( __( '%s contains rules that block PHP.', 'qartvelo-guard' ), $label );
 			} else {
-				$check['status']  = 'warn';
-				$check['detail']  = __( 'No rule in uploads/.htaccess stops PHP files from running there. A file dropped in uploads by a vulnerable plugin could run.', 'qartvelo-guard' );
-				$check['fix']     = __( 'Let the plugin add the rule (existing content is kept, and the change is undone if images stop loading), or run a live test first.', 'qartvelo-guard' );
-				$check['actions'] = array( 'write_htaccess', 'probe' );
+				$check['status'] = 'warn';
+				/* translators: %s: file path */
+				$check['detail'] = sprintf( __( 'No rule in %s stops PHP files from running in the uploads folder. A file dropped there by a vulnerable plugin could run.', 'qartvelo-guard' ), $label );
+				/* translators: %s: file path */
+				$check['fix']    = sprintf( __( 'Add these lines to %s by hand (create the file if it does not exist, and keep anything already in it). Qartvelo Guard does not write into the shared uploads folder.', 'qartvelo-guard' ), $label );
+				$check['code']   = $this->apache_uploads_rules();
 			}
 			return $check;
 		}
 		if ( 'nginx' === $server ) {
-			$check['status']  = 'info';
-			$check['detail']  = __( 'nginx does not read .htaccess files, so the blocking rule must be in the server configuration.', 'qartvelo-guard' );
-			$check['fix']     = __( 'Make sure the server block contains a rule like this one, then run a live test.', 'qartvelo-guard' );
-			$check['code']    = self::nginx_uploads_rule();
-			$check['actions'] = array( 'probe' );
+			$check['status'] = 'info';
+			$check['detail'] = __( 'nginx does not read .htaccess files, so the blocking rule must be in the server configuration. The plugin cannot read that configuration, so it cannot confirm that PHP is blocked in uploads.', 'qartvelo-guard' );
+			$check['fix']    = __( 'Make sure the server block contains a rule like this one (or ask your host to add it), then reload nginx.', 'qartvelo-guard' );
+			$check['code']   = self::nginx_uploads_rule();
 			return $check;
 		}
 		if ( 'iis' === $server ) {
-			$check['status']  = 'info';
-			$check['detail']  = __( 'IIS does not read .htaccess files, so the block must be a web.config rule in the uploads folder.', 'qartvelo-guard' );
-			$check['fix']     = __( 'Save this as web.config in wp-content/uploads (or merge the rules into the one that is there), then run a live test.', 'qartvelo-guard' );
-			$check['code']    = self::iis_uploads_rule();
-			$check['actions'] = array( 'probe' );
+			$check['status'] = 'info';
+			$check['detail'] = __( 'IIS does not read .htaccess files, so the block must be a web.config rule in the uploads folder. The plugin cannot confirm that PHP is blocked in uploads.', 'qartvelo-guard' );
+			$check['fix']    = __( 'Save this as web.config in wp-content/uploads by hand (or merge the rules into the one that is there).', 'qartvelo-guard' );
+			$check['code']   = self::iis_uploads_rule();
 			return $check;
 		}
-		$check['status']  = 'info';
-		$check['detail']  = __( 'Unknown web server. Run a live test to see whether PHP runs in the uploads folder.', 'qartvelo-guard' );
-		$check['actions'] = array( 'probe' );
+		$check['status'] = 'info';
+		$check['detail'] = __( 'Unknown web server, so the plugin cannot tell whether PHP runs in the uploads folder.', 'qartvelo-guard' );
+		$check['fix']    = __( 'Add the rule for your web server by hand: Settings > Advanced > Web server shows the Apache and nginx versions.', 'qartvelo-guard' );
 		return $check;
 	}
 
@@ -1613,13 +1596,13 @@ class Sysadmin_Tools {
 			// (PHP translation files since 6.5), upgrade, uploads and backup folders, and
 			// another WordPress install in a subfolder. Removing the write bit for other
 			// users is safe for all of them: the owner (PHP on per-site hosting) keeps it.
-			array( WP_CONTENT_DIR, true ),
-			array( WP_PLUGIN_DIR, true ),
+			array( Paths::content_dir(), true ),
+			array( Paths::plugins_dir(), true ),
 			array( $themes, true ),
-			array( WPMU_PLUGIN_DIR, false ),
+			array( Paths::mu_plugins_dir(), false ),
 			array( $abs, true ),
 			array( $abs . '/wp-admin', false ),
-			array( $abs . '/' . WPINC, false ),
+			array( Paths::includes_dir(), false ),
 		);
 		$out  = array();
 		$seen = array();
@@ -2044,7 +2027,7 @@ class Sysadmin_Tools {
 	 */
 	private static function url_for_path( $path ) {
 		$path    = wp_normalize_path( $path );
-		$content = untrailingslashit( wp_normalize_path( WP_CONTENT_DIR ) );
+		$content = untrailingslashit( Paths::content_dir() );
 		if ( 0 === strpos( $path . '/', $content . '/' ) ) {
 			return content_url( ltrim( substr( $path, strlen( $content ) ), '/' ) );
 		}
@@ -2183,56 +2166,6 @@ class Sysadmin_Tools {
 		return $result;
 	}
 
-	/**
-	 * Live test: does a PHP file in the uploads folder execute? Only run on request.
-	 * The test file prints a reversed token, so served-as-text and executed are
-	 * told apart, and it is deleted immediately.
-	 *
-	 * @return array { result: executed|blocked|unknown, code, message, time }
-	 */
-	public function probe_uploads_php() {
-		$result  = array(
-			'result'  => 'unknown',
-			'code'    => 0,
-			'message' => '',
-			'time'    => time(),
-		);
-		$uploads = wp_upload_dir( null, false );
-		if ( ! empty( $uploads['error'] ) || empty( $uploads['basedir'] ) || ! is_dir( $uploads['basedir'] ) ) {
-			$result['message'] = __( 'The uploads folder could not be found.', 'qartvelo-guard' );
-			$this->cache_probe( 'uploads_php', $result );
-			return $result;
-		}
-		$token = 'wpcs' . strtolower( wp_generate_password( 20, false, false ) );
-		$name  = 'wpcs-probe-' . strtolower( wp_generate_password( 12, false, false ) ) . '.php';
-		$code  = "<?php\n// Qartvelo Guard temporary test file. Safe to delete.\necho strrev( '" . strrev( $token ) . "' );\n";
-		$file  = trailingslashit( wp_normalize_path( $uploads['basedir'] ) ) . $name;
-		register_shutdown_function(
-			static function () use ( $file ) {
-				if ( file_exists( $file ) ) {
-					Fs::delete( $file );
-				}
-			}
-		);
-		$probe = $this->http_probe( $file, trailingslashit( $uploads['baseurl'] ) . $name, $code );
-		if ( $probe['error'] ) {
-			/* translators: %s: error message */
-			$result['message'] = sprintf( __( 'The live test could not run: %s', 'qartvelo-guard' ), $probe['error'] );
-		} elseif ( 200 === $probe['code'] && $token === trim( $probe['body'] ) ) {
-			$result['result'] = 'executed';
-			$result['code']   = 200;
-		} elseif ( 200 === $probe['code'] || $this->control_reachable() ) {
-			$result['result'] = 'blocked'; // Served without running, or refused while public files load.
-			$result['code']   = $probe['code'];
-		} else {
-			$result['code'] = $probe['code'];
-			/* translators: %d: HTTP status code */
-			$result['message'] = sprintf( __( 'The live test could not run: the test file was refused (HTTP %d), but so was a file that is always public, so an HTTP password, a firewall or the host blocks the site\'s requests to itself.', 'qartvelo-guard' ), $probe['code'] );
-		}
-		$this->cache_probe( 'uploads_php', $result );
-		return $result;
-	}
-
 	/* ------------------------------------------------------------------ */
 	/* Uploads .htaccess                                                   */
 	/* ------------------------------------------------------------------ */
@@ -2301,197 +2234,6 @@ class Sysadmin_Tools {
 			'# END ' . self::MARKER,
 		);
 		return implode( "\n", $lines ) . "\n";
-	}
-
-	/**
-	 * Replaces the plugin's marked block (all copies) with $block, or appends it.
-	 *
-	 * @param string $content Existing file content.
-	 * @param string $block   New block including markers.
-	 * @return string
-	 */
-	public static function replace_marked_block( $content, $block ) {
-		// A block written before 1.1.0 is replaced too.
-		$legacy  = '/^[ \t]*# BEGIN ' . preg_quote( self::LEGACY_MARKER, '/' ) . '[ \t]*\R.*?^[ \t]*# END ' . preg_quote( self::LEGACY_MARKER, '/' ) . '[ \t]*(\R|\z)/ms';
-		$content = (string) preg_replace( $legacy, '', (string) $content );
-		$pattern = '/^[ \t]*# BEGIN ' . preg_quote( self::MARKER, '/' ) . '[ \t]*\R.*?^[ \t]*# END ' . preg_quote( self::MARKER, '/' ) . '[ \t]*(\R|\z)/ms';
-		if ( ! preg_match( $pattern, $content ) ) {
-			return '' === trim( $content ) ? $block : rtrim( $content, "\r\n" ) . "\n\n" . $block;
-		}
-		$first = false;
-		return preg_replace_callback(
-			$pattern,
-			static function () use ( &$first, $block ) {
-				if ( $first ) {
-					return '';
-				}
-				$first = true;
-				return $block;
-			},
-			$content
-		);
-	}
-
-	/**
-	 * Adds (or refreshes) the PHP blocking block in wp-content/uploads/.htaccess.
-	 * Idempotent: never duplicates the block and keeps all other content. When
-	 * the server answers 500 afterwards (directives not allowed), the previous
-	 * file is put back.
-	 *
-	 * @return string|\WP_Error "written" or "unchanged".
-	 */
-	public function write_uploads_htaccess() {
-		if ( 'nginx' === self::server_type() ) {
-			// nginx never reads .htaccess: writing one would only look like a fix.
-			return new \WP_Error(
-				'wpcybersec_htaccess_nginx',
-				/* translators: %s: nginx rule */
-				sprintf( __( 'This server runs nginx, which ignores .htaccess files, so nothing was written. Add this rule to the site\'s nginx server block and reload nginx (or ask your host): %s', 'qartvelo-guard' ), self::nginx_uploads_rule() )
-			);
-		}
-		$dir = self::uploads_dir();
-		if ( '' === $dir ) {
-			return new \WP_Error( 'wpcybersec_uploads', __( 'The uploads folder could not be found.', 'qartvelo-guard' ) );
-		}
-		if ( ! is_dir( $dir ) && ! wp_mkdir_p( $dir ) ) {
-			return new \WP_Error( 'wpcybersec_uploads', __( 'The uploads folder does not exist and could not be created.', 'qartvelo-guard' ) );
-		}
-		$file   = $dir . '/.htaccess';
-		$exists = file_exists( $file );
-		if ( $exists && ( is_link( $file ) || ! is_file( $file ) ) ) {
-			return new \WP_Error( 'wpcybersec_htaccess', __( 'uploads/.htaccess is not a regular file. Add the rules by hand.', 'qartvelo-guard' ) );
-		}
-		$old = $exists ? @file_get_contents( $file ) : ''; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- local file; WP_Filesystem may ask for FTP credentials, which a scan or cron run cannot answer.
-		if ( false === $old ) {
-			return new \WP_Error( 'wpcybersec_htaccess', __( 'uploads/.htaccess exists but cannot be read. Add the rules by hand.', 'qartvelo-guard' ) );
-		}
-		$new = self::replace_marked_block( (string) $old, $this->apache_uploads_rules() );
-		if ( $new === $old ) {
-			return $this->verify_uploads_block( null );
-		}
-		/*
-		 * .htaccess is an executable name, so the file monitor reports (or, in
-		 * strict mode, quarantines) any change it did not see coming. The new
-		 * content is trusted only when everything in it was already trusted: a
-		 * new file holds nothing but this block, an existing one must match the
-		 * trusted fingerprint. Unreviewed content stays up for review.
-		 */
-		$old_trusted = $exists && self::manifest_trusts( $file, (string) $old );
-		$trust_new   = ! $exists || $old_trusted;
-		if ( ( $exists && ! wp_is_writable( $file ) ) || ( ! $exists && ! wp_is_writable( $dir ) ) ) {
-			return new \WP_Error( 'wpcybersec_htaccess', __( 'uploads/.htaccess is not writable. Copy the rules from Settings > Advanced and add them by hand.', 'qartvelo-guard' ) );
-		}
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-		if ( false === @file_put_contents( $file, $new, LOCK_EX ) ) {
-			return new \WP_Error( 'wpcybersec_htaccess', __( 'Could not write uploads/.htaccess. Check the file permissions.', 'qartvelo-guard' ) );
-		}
-		Fs::chmod( $file, 0644 );
-
-		/*
-		 * Make sure normal files in uploads still load. Apache answers 500 for
-		 * every file in the folder when AllowOverride does not permit these
-		 * directives, so the change is undone unless a test file still loads.
-		 */
-		$uploads = wp_upload_dir( null, false );
-		if ( in_array( self::server_type(), array( 'apache', 'litespeed', 'unknown' ), true ) ) {
-			$rollback = static function () use ( $exists, $file, $old, $old_trusted ) {
-				if ( $exists ) {
-					@file_put_contents( $file, $old, LOCK_EX ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- local file; WP_Filesystem may ask for FTP credentials, which a scan or cron run cannot answer.
-					// Same bytes as before, new mtime: refresh the fingerprint so the next scan skips it.
-					if ( $old_trusted ) {
-						self::call( 'file_monitor', 'trust_file', array( $file ) );
-					}
-				} else {
-					Fs::delete( $file );
-				}
-			};
-			if ( empty( $uploads['baseurl'] ) ) {
-				$rollback();
-				return new \WP_Error( 'wpcybersec_htaccess_unverified', __( 'The address of the uploads folder is unknown, so the rules could not be checked and nothing was changed. Add them by hand from Settings > Advanced.', 'qartvelo-guard' ) );
-			}
-			$name  = 'wpcs-probe-' . strtolower( wp_generate_password( 12, false, false ) ) . '.txt';
-			$probe = $this->http_probe( $dir . '/' . $name, trailingslashit( $uploads['baseurl'] ) . $name, 'ok' );
-			if ( $probe['error'] ) {
-				$rollback();
-				return new \WP_Error(
-					'wpcybersec_htaccess_unverified',
-					/* translators: %s: error message */
-					sprintf( __( 'The site could not reach itself to check that uploads still load after the change (%s), so nothing was changed. Add the rules by hand from Settings > Advanced, then check that images still load.', 'qartvelo-guard' ), $probe['error'] )
-				);
-			}
-			if ( $probe['code'] >= 500 ) {
-				$rollback();
-				return new \WP_Error(
-					'wpcybersec_htaccess_500',
-					/* translators: %d: HTTP status code */
-					sprintf( __( 'The server rejected the new rules (HTTP %d), so they were removed again. This host does not allow these directives in .htaccess (AllowOverride); ask your host to block PHP in the uploads folder.', 'qartvelo-guard' ), $probe['code'] )
-				);
-			}
-		}
-
-		$all = Network::get_transient( self::PROBE_TRANSIENT );
-		if ( is_array( $all ) && isset( $all['uploads_php'] ) ) {
-			unset( $all['uploads_php'] );
-			Network::set_transient( self::PROBE_TRANSIENT, $all, HOUR_IN_SECONDS );
-		}
-		if ( $trust_new ) {
-			self::call( 'file_monitor', 'trust_file', array( $file ) );
-		}
-		$verified = $this->verify_uploads_block(
-			static function () use ( $exists, $file, $old, $old_trusted ) {
-				if ( $exists ) {
-					@file_put_contents( $file, $old, LOCK_EX ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- local file; WP_Filesystem may ask for FTP credentials, which a scan or cron run cannot answer.
-					if ( $old_trusted ) {
-						self::call( 'file_monitor', 'trust_file', array( $file ) );
-					}
-				} else {
-					Fs::delete( $file );
-				}
-			}
-		);
-		if ( is_wp_error( $verified ) ) {
-			return $verified;
-		}
-		self::log( 'htaccess_written', __( 'Added the PHP blocking rules to uploads/.htaccess.', 'qartvelo-guard' ), array( 'file' => $file ) );
-		return 'unchanged' === $verified ? 'written' : $verified;
-	}
-
-	/**
-	 * Live test after the rules are in place: does a PHP file in uploads still
-	 * run? Only a test that shows PHP no longer runs counts as fixed.
-	 *
-	 * @param callable|null $rollback Undoes the write (null when nothing was written).
-	 * @return string|\WP_Error unchanged (verified) | unverified (the test could not run) | WP_Error (PHP still runs).
-	 */
-	private function verify_uploads_block( $rollback ) {
-		$probe = $this->probe_uploads_php();
-		if ( 'executed' === $probe['result'] ) {
-			if ( is_callable( $rollback ) ) {
-				call_user_func( $rollback );
-			}
-			$message = 'litespeed' === self::server_type() && 'openlitespeed' === Guard_Manager::litespeed_edition()
-				? __( 'PHP files in the uploads folder still run: OpenLiteSpeed reads only rewrite rules from .htaccess, so the change was undone. In WebAdmin add a context that denies access to .php files in the uploads folder, or ask your host.', 'qartvelo-guard' )
-				: ( 'iis' === self::server_type()
-				? __( 'PHP files in the uploads folder still run: IIS ignores .htaccess files. Block PHP in uploads with a web.config rule or in the IIS handler mappings.', 'qartvelo-guard' )
-				: __( 'PHP files in the uploads folder still run although the rules are in uploads/.htaccess: the server ignores them (AllowOverride, or a proxy in front that runs PHP itself). The change was undone. Ask your host to block PHP in the uploads folder.', 'qartvelo-guard' ) );
-			return new \WP_Error( 'wpcybersec_htaccess_ineffective', $message );
-		}
-		return 'blocked' === $probe['result'] ? 'unchanged' : 'unverified';
-	}
-
-	/**
-	 * Whether the file monitor already trusts exactly these bytes at this path.
-	 *
-	 * @param string $file    Absolute path.
-	 * @param string $content File content.
-	 * @return bool
-	 */
-	private static function manifest_trusts( $file, $content ) {
-		$row = self::call( 'store', 'manifest_get', array( Paths::rel( wp_normalize_path( $file ) ) ) );
-		return is_array( $row )
-			&& Store::STATE_TRUSTED === (string) $row['state']
-			&& '' !== (string) $row['sha256']
-			&& hash_equals( (string) $row['sha256'], hash( 'sha256', (string) $content ) );
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -3827,20 +3569,14 @@ class Sysadmin_Tools {
 	 * @param array  $post Unslashed POST data.
 	 */
 	private function wizard_action( $do, array $post ) {
-		if ( 'write_htaccess' === $do ) {
-			$this->flash_htaccess_result( $this->write_uploads_htaccess() );
-			return;
-		}
 		if ( 'probe' === $do ) {
-			$uploads    = $this->probe_uploads_php();
 			$quarantine = $this->probe_quarantine_web( true );
-			$problems   = ( 'executed' === $uploads['result'] ? 1 : 0 ) + ( 'reachable' === $quarantine['result'] ? 1 : 0 );
-			if ( $problems ) {
-				self::flash( __( 'Live tests finished. See the highlighted checks below.', 'qartvelo-guard' ), 'warn' );
-			} elseif ( 'unknown' === $uploads['result'] && $uploads['message'] ) {
-				self::flash( $uploads['message'], 'info' );
+			if ( 'reachable' === $quarantine['result'] ) {
+				self::flash( __( 'Live test finished. See the highlighted check below.', 'qartvelo-guard' ), 'warn' );
+			} elseif ( 'unknown' === $quarantine['result'] && $quarantine['message'] ) {
+				self::flash( $quarantine['message'], 'info' );
 			} else {
-				self::flash( __( 'Live tests finished: PHP does not run in uploads and the quarantine cannot be downloaded.', 'qartvelo-guard' ), 'ok' );
+				self::flash( __( 'Live test finished: the quarantine cannot be downloaded.', 'qartvelo-guard' ), 'ok' );
 			}
 			return;
 		}
@@ -4648,34 +4384,6 @@ class Sysadmin_Tools {
 			self::flash( $warning, 'warn' );
 		}
 		$this->redirect( $back );
-	}
-
-	/**
-	 * Writes the uploads .htaccess block and returns to the previous page.
-	 */
-	public function handle_write_htaccess() {
-		$this->check_request( 'wpcybersec_write_htaccess' );
-		$this->flash_htaccess_result( $this->write_uploads_htaccess() );
-		$this->redirect_back( self::settings_url( 'advanced', array(), 'wpcs-hardening' ) );
-	}
-
-	/**
-	 * @param string|\WP_Error $result write_uploads_htaccess() result.
-	 */
-	private function flash_htaccess_result( $result ) {
-		if ( is_wp_error( $result ) ) {
-			self::flash( $result->get_error_message(), 'bad' );
-			Developer_Instructions::record_failure( 'uploads_htaccess', $result->get_error_message() );
-			return;
-		}
-		Developer_Instructions::clear_failure( 'uploads_htaccess' );
-		if ( 'unchanged' === $result ) {
-			self::flash( __( 'uploads/.htaccess already contains the current rules, and a live test confirmed that PHP does not run in uploads.', 'qartvelo-guard' ), 'info' );
-		} elseif ( 'unverified' === $result ) {
-			self::flash( __( 'The rules are in uploads/.htaccess, but the site could not test itself, so it is not confirmed that PHP no longer runs there. Run the live test again later.', 'qartvelo-guard' ), 'info' );
-		} else {
-			self::flash( __( 'Added the PHP blocking rules to uploads/.htaccess, and a live test confirmed that PHP no longer runs there. Other content in the file was kept.', 'qartvelo-guard' ), 'ok' );
-		}
 	}
 
 	/**

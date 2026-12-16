@@ -153,6 +153,7 @@ final class Plugin {
 		}
 
 		add_action( 'wpcybersec_maintenance', array( $this, 'maintenance' ) );
+		add_action( Quarantine::CRON_HOOK, array( $this->quarantine, 'run_compress_legacy' ) );
 		if ( Network::is_main() ) {
 			if ( ! wp_next_scheduled( 'wpcybersec_maintenance' ) ) {
 				wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', 'wpcybersec_maintenance' );
@@ -215,5 +216,6 @@ final class Plugin {
 		} catch ( \Throwable $e ) {
 			$this->logger->log( 'snapshots_prune_failed', $e->getMessage() );
 		}
+		$this->quarantine->compress_legacy();
 	}
 }

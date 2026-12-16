@@ -809,7 +809,7 @@ class Scanner {
 
 	/**
 	 * Whether a path included by wordfence-waf.php is Wordfence's firewall
-	 * bootstrap: WP_PLUGIN_DIR/wordfence/waf/bootstrap.php (as configured or
+	 * bootstrap: <plugins folder>/wordfence/waf/bootstrap.php (as configured or
 	 * resolved, so Bedrock's web/app/plugins works), or the classic
 	 * .../wp-content/plugins/wordfence/waf/bootstrap.php path the loader keeps
 	 * after a site moved.
@@ -1287,7 +1287,7 @@ class Scanner {
 	 * @return string
 	 */
 	private function wp_version() {
-		$file = Paths::wp_root() . WPINC . '/version.php';
+		$file = Paths::includes_dir() . 'version.php';
 		$code = @file_get_contents( $file, false, null, 0, 4096 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- local file; WP_Filesystem may ask for FTP credentials, which a scan or cron run cannot answer.
 		if ( $code && preg_match( '~\$wp_version\s*=\s*[\x27"]([^\x27"]+)[\x27"]~', $code, $m ) ) {
 			return $m[1];
@@ -1305,7 +1305,7 @@ class Scanner {
 	 * @return string
 	 */
 	public function package_locale() {
-		$file = Paths::wp_root() . WPINC . '/version.php';
+		$file = Paths::includes_dir() . 'version.php';
 		$code = @file_get_contents( $file, false, null, 0, 16384 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- local file; WP_Filesystem may ask for FTP credentials, which a scan or cron run cannot answer.
 		if ( $code && preg_match( '~^\s*\$wp_local_package\s*=\s*[\x27"]([A-Za-z]{2,3}(?:_[A-Za-z0-9]{2,8}){0,2})[\x27"]\s*;~m', $code, $m ) ) {
 			return $m[1];
@@ -1378,8 +1378,8 @@ class Scanner {
 	private function plugin_roots() {
 		static $roots = null;
 		if ( null === $roots ) {
-			$roots = array( trailingslashit( wp_normalize_path( WP_PLUGIN_DIR ) ) );
-			$real  = realpath( WP_PLUGIN_DIR );
+			$roots = array( Paths::plugins_dir() );
+			$real  = realpath( Paths::plugins_dir() );
 			if ( $real ) {
 				$roots[] = trailingslashit( wp_normalize_path( $real ) );
 			}

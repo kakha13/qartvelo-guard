@@ -663,10 +663,10 @@ class Upload_Gate {
 			if ( null !== $force ) {
 				remove_filter( 'upload_dir', $force, 999 );
 			}
-		}
-
-		if ( @is_file( $tmp ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			Fs::delete( $tmp );
+			// The decompressed copy never stays behind, also when the import throws.
+			if ( @is_file( $tmp ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				Fs::delete( $tmp );
+			}
 		}
 
 		if ( is_wp_error( $attachment ) ) {
@@ -715,7 +715,12 @@ class Upload_Gate {
 
 		$folder = '';
 		if ( $plugin->quarantine->exists( $item ) ) {
-			$folder = self::zip_top_folder( (string) $item['quarantine_path'] );
+			// The held copy is compressed: the ZIP is read from a temporary copy.
+			$tmp = $plugin->quarantine->to_temp( $item );
+			if ( is_string( $tmp ) ) {
+				$folder = self::zip_top_folder( $tmp );
+				wp_delete_file( $tmp );
+			}
 		}
 		if ( '' === $folder ) {
 			// Same rule WordPress uses for archives without a single top folder: the ZIP name.
@@ -947,15 +952,20 @@ class Upload_Gate {
 			return $out;
 		}
 		$out['reason'] = 'mismatch';
-		$info          = @getimagesize( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors -- a broken file is simply not an image.
+		// The held copy is compressed: both checks read the original bytes.
+		$read = Quarantine::read_path( $path );
+		$info = @getimagesize( $read ); // phpcs:ignore WordPress.PHP.NoSilencedErrors -- a broken file is simply not an image.
 		if ( ! is_array( $info ) || (int) $info[2] !== (int) $types[ $ext ][0] || empty( $info[0] ) || empty( $info[1] ) ) {
 			return $out;
 		}
 		$mime = '';
 		if ( function_exists( 'finfo_open' ) ) {
 			$finfo = finfo_open( FILEINFO_MIME_TYPE );
+			$head  = @file_get_contents( $read, false, null, 0, 65536 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- the first bytes of a local held copy, for finfo.
+			if ( $finfo && is_string( $head ) ) {
+				$mime = (string) finfo_buffer( $finfo, $head );
+			}
 			if ( $finfo ) {
-				$mime = (string) @finfo_file( $finfo, $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 				finfo_close( $finfo );
 			}
 			if ( $mime !== $types[ $ext ][1] ) {
@@ -966,7 +976,7 @@ class Upload_Gate {
 		}
 		$out['ok']     = true;
 		$out['reason'] = '';
-		$out['path']   = $path;
+		$out['path']   = $read;
 		$out['mime']   = $types[ $ext ][1];
 		$out['width']  = (int) $info[0];
 		$out['height'] = (int) $info[1];

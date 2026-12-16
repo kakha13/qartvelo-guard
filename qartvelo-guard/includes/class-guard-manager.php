@@ -2149,6 +2149,18 @@ class Guard_Manager {
 
 		$note = isset( $entry['note'] ) ? sanitize_key( (string) $entry['note'] ) : '';
 
+		// The held copy is compressed: the scan and the type check read a temporary plain copy.
+		$plain = '';
+		if ( '' !== $held_path ) {
+			$plain = Quarantine::is_compressed( $held_path ) ? $plugin->quarantine->to_temp(
+				array(
+					'quarantine_path' => $held_path,
+					'path'            => $name,
+				)
+			) : $held_path;
+			$plain = is_string( $plain ) ? $plain : '';
+		}
+
 		$hits = array();
 		if ( '' !== $held_path && ! $scan ) {
 			// Earlier tries never finished (the scan probably hung): import without it.
@@ -2161,7 +2173,7 @@ class Guard_Manager {
 			);
 		} elseif ( '' !== $held_path && $plugin->scanner && method_exists( $plugin->scanner, 'scan_upload' ) ) {
 			try {
-				$hits = $plugin->scanner->scan_upload( $held_path, $name );
+				$hits = $plugin->scanner->scan_upload( $plain, $name );
 				$hits = is_array( $hits ) ? array_values( array_filter( $hits, 'is_array' ) ) : array();
 			} catch ( \Throwable $e ) {
 				$hits = array();
@@ -2174,6 +2186,11 @@ class Guard_Manager {
 			foreach ( $hits as $hit ) {
 				$severity = max( $severity, isset( $hit['severity'] ) ? (int) $hit['severity'] : 0 );
 			}
+		}
+
+		$mime = $this->mime_for( $plain, $name, isset( $entry['type'] ) ? (string) $entry['type'] : '' );
+		if ( '' !== $plain && $plain !== $held_path ) {
+			wp_delete_file( $plain );
 		}
 
 		$ip      = isset( $entry['ip'] ) && filter_var( (string) $entry['ip'], FILTER_VALIDATE_IP ) ? (string) $entry['ip'] : '';
@@ -2191,7 +2208,7 @@ class Guard_Manager {
 				'quarantine_path' => $held_path,
 				'sha256'          => $sha256,
 				'size'            => isset( $entry['size'] ) ? max( 0, (int) $entry['size'] ) : 0,
-				'mime'            => $this->mime_for( $held_path, $name, isset( $entry['type'] ) ? (string) $entry['type'] : '' ),
+				'mime'            => $mime,
 				'source'          => 'guard',
 				'user_id'         => 0,
 				'ip'              => $ip,

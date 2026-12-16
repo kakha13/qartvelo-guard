@@ -2843,7 +2843,7 @@ class Diff {
 	private static function compute( array $old, array $new ) {
 		try {
 			if ( ! class_exists( 'Text_Diff', false ) ) {
-				require_once ABSPATH . WPINC . '/Text/Diff.php';
+				require_once ABSPATH . 'wp-includes/Text/Diff.php';
 			}
 			$diff = new \Text_Diff( 'auto', array( $old, $new ) );
 			return (array) $diff->getDiff();

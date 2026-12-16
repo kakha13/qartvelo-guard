@@ -1224,22 +1224,17 @@ class Admin {
 		if ( empty( $preview['ok'] ) ) {
 			self::preview_refused( 'missing' === $preview['reason'] ? 404 : 403 );
 		}
-		$size = @filesize( $preview['path'] ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-		if ( false === $size ) {
-			self::preview_refused( 404 );
-		}
 		foreach ( array( 'Expires', 'Pragma', 'Last-Modified' ) as $header ) {
 			header_remove( $header );
 		}
 		header( 'Content-Type: ' . $preview['mime'] );
-		header( 'Content-Length: ' . (int) $size );
 		header( 'Content-Disposition: inline; filename="preview.' . $preview['ext'] . '"' );
 		header( 'X-Content-Type-Options: nosniff' );
 		header( "Content-Security-Policy: default-src 'none'; sandbox" );
 		header( 'Cross-Origin-Resource-Policy: same-origin' );
 		header( 'Cache-Control: private, max-age=600' );
 		header( 'Referrer-Policy: no-referrer' );
-		readfile( $preview['path'] ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_readfile -- streams the raw bytes of a verified image from the quarantine folder (image content type, nosniff, sandbox CSP); a binary response, never rendered as HTML.
+		readfile( $preview['path'] ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_readfile -- streams the original bytes of a verified image from the quarantine folder (decompressed; image content type, nosniff, sandbox CSP); a binary response, never rendered as HTML.
 		exit;
 	}
 

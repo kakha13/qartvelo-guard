@@ -35,6 +35,7 @@ class Installer {
 		'wpcybersec_guard_import',
 		'wpcybersec_notify_flush',
 		'wpcybersec_stats_heartbeat',
+		'wpcybersec_compress_quarantine',
 	);
 
 	/**
@@ -225,6 +226,9 @@ class Installer {
 	 * new install never gets that note, and a later update does not bring it
 	 * back.
 	 *
+	 * Update from a version before 1.2.1: held copies were stored
+	 * uncompressed, so Quarantine::run_compress_legacy() is scheduled.
+	 *
 	 * @param bool $existing False for a new install (no tables version was stored before).
 	 */
 	private static function record_version( $existing ) {
@@ -236,6 +240,10 @@ class Installer {
 		$before_120 = '' !== $stored ? version_compare( $stored, '1.2.0', '<' ) : (bool) $existing;
 		if ( $before_120 && (int) Network::get_option( 'wpcybersec_cli_cron_at', 0 ) > 0 ) {
 			Network::update_option( Sysadmin_Tools::CRON_NOTE_OPTION, time(), false );
+		}
+		// Held copies of versions before 1.2.1 are uncompressed: convert them in the background.
+		if ( (bool) $existing && ( '' === $stored || version_compare( $stored, '1.2.1', '<' ) ) ) {
+			Network::schedule_single( time() + MINUTE_IN_SECONDS, Quarantine::CRON_HOOK );
 		}
 		Network::update_option( self::VERSION_OPTION, WPCYBERSEC_VERSION, true );
 	}

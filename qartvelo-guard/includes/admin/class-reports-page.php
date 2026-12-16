@@ -445,7 +445,7 @@ class Reports_Page {
 				break;
 			case 'quarantine':
 				echo '<div class="wpcs-notice"><span class="dashicons dashicons-lock" aria-hidden="true"></span><div><p>'
-					. esc_html__( 'Held copies are stored in a protected folder with a random name and a .bin extension, so they cannot run even if someone finds them. Download a copy to inspect it on your computer.', 'qartvelo-guard' )
+					. esc_html__( 'Held copies are stored compressed in a protected folder with a random name, so they cannot run even if someone finds them. Download a copy to inspect it on your computer: the download is the original file.', 'qartvelo-guard' )
 					. '</p></div></div>';
 				break;
 			case 'history':

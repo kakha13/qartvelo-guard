@@ -131,15 +131,19 @@ Static helpers: `Paths` (core), `Fs` (core), `Guard_Config` (core), `Installer` 
   `wp_root( true )` is the value as defined, for `Storage::site_id()` only. The other allowed
   mentions of the constant are the `defined( 'ABSPATH' ) || exit` guards, uninstall.php's one local
   variable, and core includes written exactly as `if ( ! function_exists( 'x' ) ) { require_once
-  ABSPATH . 'wp-admin/includes/file.php'; }` (or `ABSPATH . WPINC . '/...'`) with a function or
+  ABSPATH . 'wp-admin/includes/file.php'; }` (or `ABSPATH . 'wp-includes/...'`) with a function or
   class of that file used on the next line: no `is_readable()` test, no path in a variable, no
-  include in a helper away from the use. Folders are never built from strings: wp-content is
-  `WP_CONTENT_DIR`, plugins `WP_PLUGIN_DIR`, mu-plugins `WPMU_PLUGIN_DIR`, themes
-  `get_theme_root()` / `$wp_theme_directories`, languages `WP_LANG_DIR`, uploads `wp_upload_dir()`,
+  include in a helper away from the use. WordPress's path constants (WPINC, WP_CONTENT_DIR,
+  WP_PLUGIN_DIR, WPMU_PLUGIN_DIR, WP_LANG_DIR) are never read (fourth review, 1.2.1): wp-content is
+  `Paths::content_dir()`, plugins `plugins_dir()`, languages `lang_dir()` (all three from
+  `WP_Filesystem_Direct::wp_content_dir()` and friends), mu-plugins `mu_plugins_dir()` (the folder
+  of `wp_get_mu_plugins()`, '' when WordPress loads none), wp-includes `includes_dir()` (the root
+  plus 'wp-includes/'), themes `get_theme_root()` / `$wp_theme_directories`, uploads
+  `wp_upload_dir()`,
   the plugin itself `WPCYBERSEC_DIR`; none of them behind a `defined()` fallback),
   `scan_root()`, `rel($abs)`, `abs($rel)`, `hash($rel)`, `ext($name)`,
   `is_executable($name)`, `is_excluded($rel)`. Scan set: `scan_set()` is the scan root plus the
-  WordPress folders outside it (ABSPATH, WP_CONTENT_DIR, WP_PLUGIN_DIR, WPMU_PLUGIN_DIR, the
+  WordPress folders outside it (the root, content_dir(), plugins_dir(), mu_plugins_dir(), the
   uploads folder: walked in full; the home folder of WordPress in a subfolder or Bedrock's `web/`:
   its own files only; a wp-config.php one folder above ABSPATH; Bedrock's `<project>/config/`
   folder, walked in full, only when the home folder is `<project>/web/`, `config/application.php`
@@ -177,7 +181,14 @@ Static helpers: `Paths` (core), `Fs` (core), `Guard_Config` (core), `Installer` 
   `allow_install($type, $slug, $label, $note)`, static `install_key`, `remove($id)`, `get($id)`,
   `query($args)` (kind `hash` matches `hash` and `hash_exec`: the "File fingerprints" filter), `count()`, `hashes()`, `export_guard_file()`, `verify_integrity()` (true/false/null).
 - `Quarantine`: `hold($src, $move = true)` -> `{quarantine_path, sha256, size}`|WP_Error,
-  `restore($item)`, `to_temp($item)`, `purge($item)`, `exists($item)`, `stream($item)`.
+  `restore($item)`, `to_temp($item)`, `read($item, $max)`, `sha256($item)`, `purge($item)`,
+  `exists($item)`, `stream($item)`. Held copies are gzip-compressed (`<data>/quarantine/Y/m/<random>.gz`,
+  the early guard `<data>/quarantine/guard/Y/m/<sha256>[-x].gz`, 0600), checked against the SHA-256
+  before the rename. Every reader goes through this class: static `read_path($path)` gives a
+  `compress.zlib://` path (or the plain path for a `.bin` of a version before 1.2.1),
+  `is_compressed($path)`, `compress($src, $dest, $sha)`. `compress_legacy()` converts `.bin` copies
+  (a batch of `LEGACY_BATCH`; cron `CRON_HOOK` = `wpcybersec_compress_quarantine` scheduled by
+  `Installer::record_version()` on an update from before 1.2.1, then daily maintenance).
 - `Logger`: `log($event, $message, $context = array())`.
 - `Decisions`: `ACTIONS`, static `available($item)`, `apply($action, $id)`, `bulk($action, $ids)`.
   Critical files (static `is_critical_path($abs)` / `is_critical($item)`: wp-config.php, the root
@@ -511,7 +522,7 @@ Only one job at a time. State in option `wpcybersec_job` (not autoloaded); file 
   lock). A file that stopped the scan `CRASH_LIMIT` (2) times is skipped, reported as a pending
   file item "could not be scanned" and remembered in option `wpcybersec_unscannable` (path hash
   => size:mtime, at most 200) so later runs skip it until it changes (`unscannable` count).
-- `generated_kind($abs)`: `dropin` (a drop-in name at the top of WP_CONTENT_DIR) or `generated`
+- `generated_kind($abs)`: `dropin` (a drop-in name at the top of `Paths::content_dir()`) or `generated`
   (wp-content/cache/, litespeed/, wp-rocket-config/, w3tc-config/, wp-cache-config.php). Such
   files and critical files are reported but never quarantined automatically.
 - `start(array $opts)`: opts `mode` (`incremental`|`full`|`baseline`), `malware` (bool),
@@ -626,7 +637,7 @@ Files: `includes/class-upload-gate.php`, `includes/class-install-gate.php`,
   `translation` re-checks exactly those files with `File_Monitor::rebaseline_files()`: a clean
   file is trusted, a file with malware hits >= 2 becomes a threat item at once.
   `$hook_extra['translations']` alone is not enough: it also lists packs whose install failed. Any
-  other file in `WP_LANG_DIR` is left for the next scan. A name with a slash, a backslash or a
+  other file in `Paths::lang_dir()` is left for the next scan. A name with a slash, a backslash or a
   control character is never noted (normalizing it would name another file). The update mark of
   a language pack is its folder, not each file (`Recent_Changes::MAX_MARKS` is small), and the
   "rebaselined" log line carries the number of translation files, not their paths.
@@ -776,8 +787,7 @@ Files: `includes/admin/class-wizard.php`, `includes/admin/class-settings-page.ph
   .htaccess. `DISABLE_WP_CRON` and `WPCYBERSEC_HMAC_KEY` are written with `Config_Editor`.
 - `Developer_Instructions`: `items($checks = null)` (each `{ id, title, why, steps, error, at,
   optional }`), `count()` (cached), static `record_failure($id, $message)` / `clear_failure($id)`
-  (option `wpcybersec_fix_failures`; Hardening::run(), the guard and uploads/.htaccess handlers call
-  them), `as_text($items)`, admin-post `wpcybersec_dev_instructions` (.txt download). No secrets.
+  (option `wpcybersec_fix_failures`; Hardening::run() and the guard handlers call them), `as_text($items)`, admin-post `wpcybersec_dev_instructions` (.txt download). No secrets.
 - `Sysadmin_Tools`: `diagnostics()` (list of `{ id, label, status pass|warn|fail|info, detail, fix }`),
   `cron_snippets()`, `apache_uploads_rules()`, static `nginx_uploads_rule()` (the one nginx rule that
   blocks PHP in uploads, `UPLOADS_EXEC_PATTERN`; Hardening's manual steps use it and
@@ -788,7 +798,8 @@ Files: `includes/admin/class-wizard.php`, `includes/admin/class-settings-page.ph
   `antivirus_status()` (ClamAV shows "Unknown (hosting hides it)" instead of "Not installed" when
   `clamav_hidden()` says the host may hide the binary; maldet likewise with `maldet_hidden()`, key
   `maldet.hidden`), static `maldet_detect()`, `inotifywait_installed()`,
-  `write_uploads_htaccess()`, `hmac_snippet()`. `antivirus_live()` (cached per request): rows `{ id
+  `hmac_snippet()` (uploads/.htaccess is never written: `uploads_htaccess_status()` only reads it,
+  and the rules are shown for an administrator to add by hand). `antivirus_live()` (cached per request): rows `{ id
   clamd|maldet|maldet_monitor|maldet_watch|maldet_quarantine, label, state ok|bad|unknown|na, text, hint,
   code }`; hint/code say why a row is unknown or not set up and give the root command (Antivirus card and
   Developer instructions entries `maldet_monitor`, `maldet_watch`). static `processes_hidden()`: /proc
@@ -872,7 +883,7 @@ wp-includes and the plugin's own folder (`Quarantine::restore()`, `Decisions::he
 "Remove write access for other users" fix (`Hardening::fix_world_writable()`) changes permissions
 only. On a localized package (the full one) `update_core()` also copies the package's
 wp-content/languages over WordPress's own translation files; the texts say so
-(`Core_Repair::languages_text()`) and `Install_Gate` re-trusts `WP_LANG_DIR` with the core folders
+(`Core_Repair::languages_text()`) and `Install_Gate` re-trusts `Paths::lang_dir()` with the core folders
 when `Scanner::package_locale()` is not en_US.
 
 - Detection, `damage()`: open (pending, not held) file/threat items whose `original_path` is under
@@ -899,7 +910,7 @@ when `Scanner::package_locale()` is not en_US.
   (`#wpcs-core-card`, else the Dashboard card, else `Core_Repair::updates_url()`).
 - `layout()`: `standard`, `composer` (composer.json one or two folders up naming roots/wordpress,
   johnpbloch/wordpress, wordpress/core-implementation or roots/bedrock, ABSPATH under vendor/, or
-  Bedrock's `web/wp/`), `symlink` (wp-admin or wp-includes is a link), `custom` (WPINC renamed).
+  Bedrock's `web/wp/`), `symlink` (wp-admin or wp-includes is a link).
   `Hosting::manages_core()`: WP Engine, Kinsta, Pantheon, WordPress.com, Pressable, Flywheel.
 - By hand, `manual_steps()` (`{ text, code }`, `Hosting::other_ways()` marker before the SSH block):
   backup, the no-content zip of this exact version (`package_url()`: the `update_core` offer's
@@ -1009,8 +1020,8 @@ Alerts step and the "Usage statistics" card of Settings > General), endpoint and
   `DISABLE_WP_CRON`, never a hand-written one, never when wp-config.php does not parse); removes
   the guard lines (`; BEGIN/END Qartvelo Guard early guard` block and the `auto_prepend_file` line)
   from .user.ini and the `# BEGIN/END Qartvelo Guard early guard` block from .htaccess, in ABSPATH
-  and the front controller folder; removes the `# BEGIN/END Qartvelo Guard` block from the
-  (main site's) uploads .htaccess (deleting the file when nothing else was in it); drops the
+  and the front controller folder (the uploads .htaccess is left alone: since 1.2.1 rules there were
+  added by hand); drops the
   tables, deletes options, transients and site transients (`_site_transient_wpcybersec_*` and
   their timeouts, in the options table on single sites) and cron events of every site (multisite:
   `get_sites()` over every network, old per-site tables too), deletes the network options and user

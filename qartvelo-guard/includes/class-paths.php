@@ -14,9 +14,9 @@ defined( 'ABSPATH' ) || exit;
  * and never start with a slash. Example: "wp-content/plugins/foo/foo.php".
  *
  * Scan set: a whole-site scan walks the scan root plus the WordPress folders
- * that lie outside it (scan_set()): the WordPress folder (wp_root()),
- * WP_CONTENT_DIR, WP_PLUGIN_DIR, WPMU_PLUGIN_DIR and the uploads folder in
- * full, the home folder (WordPress in a subfolder, Bedrock's web/) at its top
+ * that lie outside it (scan_set()): the WordPress folder (wp_root()), the
+ * content, plugins and must-use plugins folders (content_dir(), plugins_dir(),
+ * mu_plugins_dir()) and the uploads folder in full, the home folder (WordPress in a subfolder, Bedrock's web/) at its top
  * level only, and a wp-config.php one folder above the WordPress folder.
  * Every folder is resolved with realpath() and
  * dropped when another folder of the set already covers it, so no file is
@@ -39,6 +39,18 @@ class Paths {
 
 	/** @var string|null wp_root() cache (the folder cannot change during a request). */
 	private static $wp_root = null;
+
+	/** @var string|null content_dir() cache. */
+	private static $content_dir = null;
+
+	/** @var string|null plugins_dir() cache. */
+	private static $plugins_dir = null;
+
+	/** @var string|null lang_dir() cache. */
+	private static $lang_dir = null;
+
+	/** @var string|null mu_plugins_dir() cache. */
+	private static $mu_dir = null;
 
 	/** @var string[]|null core_roots() cache: the WordPress folder as defined and resolved. */
 	private static $core_roots = null;
@@ -69,10 +81,10 @@ class Paths {
 	 * the way WordPress documents them.
 	 *
 	 * This is the WordPress folder only. wp-content, plugins, mu-plugins,
-	 * themes, languages and uploads have their own WordPress constant or
-	 * function (WP_CONTENT_DIR, WP_PLUGIN_DIR, WPMU_PLUGIN_DIR,
-	 * get_theme_root(), WP_LANG_DIR, wp_upload_dir()) and are never built from
-	 * this folder plus a name.
+	 * themes, languages and uploads come from WordPress's own functions
+	 * (content_dir(), plugins_dir(), mu_plugins_dir(), lang_dir(),
+	 * get_theme_root(), wp_upload_dir()) and are never built from this folder
+	 * plus a name.
 	 *
 	 * Trailing slash rule: the result always ends with one slash, so a name is
 	 * appended directly: Paths::wp_root() . 'wp-admin/'. Callers that need the
@@ -93,6 +105,73 @@ class Paths {
 			self::$wp_root = trailingslashit( wp_normalize_path( $defined ) );
 		}
 		return self::$wp_root;
+	}
+
+	/**
+	 * wp-includes, with a trailing slash. Its name is fixed: WordPress defines
+	 * it in wp-settings.php and the official checksums list core files under
+	 * it ("wp-includes/version.php"), so it is named below wp_root() exactly
+	 * like wp-admin.
+	 *
+	 * @return string
+	 */
+	public static function includes_dir() {
+		return self::wp_root() . 'wp-includes/';
+	}
+
+	/**
+	 * The content folder (wp-content by default), with a trailing slash, as
+	 * WordPress's filesystem API gives it (WP_Filesystem_Base::wp_content_dir(),
+	 * the same call WordPress's updater uses).
+	 *
+	 * @return string
+	 */
+	public static function content_dir() {
+		if ( null === self::$content_dir ) {
+			self::$content_dir = trailingslashit( wp_normalize_path( (string) Fs::direct()->wp_content_dir() ) );
+		}
+		return self::$content_dir;
+	}
+
+	/**
+	 * The plugins folder, with a trailing slash, as WordPress's filesystem API
+	 * gives it (WP_Filesystem_Base::wp_plugins_dir()).
+	 *
+	 * @return string
+	 */
+	public static function plugins_dir() {
+		if ( null === self::$plugins_dir ) {
+			self::$plugins_dir = trailingslashit( wp_normalize_path( (string) Fs::direct()->wp_plugins_dir() ) );
+		}
+		return self::$plugins_dir;
+	}
+
+	/**
+	 * The languages folder, with a trailing slash, as WordPress's filesystem
+	 * API gives it (WP_Filesystem_Base::wp_lang_dir()).
+	 *
+	 * @return string
+	 */
+	public static function lang_dir() {
+		if ( null === self::$lang_dir ) {
+			self::$lang_dir = trailingslashit( wp_normalize_path( (string) Fs::direct()->wp_lang_dir() ) );
+		}
+		return self::$lang_dir;
+	}
+
+	/**
+	 * The must-use plugins folder, with a trailing slash: the folder of the
+	 * must-use plugins WordPress loads (wp_get_mu_plugins()). '' when it loads
+	 * none, because then there is nothing in it that runs.
+	 *
+	 * @return string
+	 */
+	public static function mu_plugins_dir() {
+		if ( null === self::$mu_dir ) {
+			$files        = function_exists( 'wp_get_mu_plugins' ) ? wp_get_mu_plugins() : array();
+			self::$mu_dir = $files ? trailingslashit( wp_normalize_path( dirname( (string) reset( $files ) ) ) ) : '';
+		}
+		return self::$mu_dir;
 	}
 
 	/**
@@ -150,7 +229,7 @@ class Paths {
 			$roots = array();
 			foreach ( $bases as $base ) {
 				$roots[] = $base . 'wp-admin/';
-				$roots[] = $base . WPINC . '/';
+				$roots[] = $base . 'wp-includes/';
 			}
 			$own     = trailingslashit( wp_normalize_path( WPCYBERSEC_DIR ) );
 			$roots[] = $own;
@@ -242,12 +321,12 @@ class Paths {
 		);
 
 		// Candidates, most general first, so a folder inside another one of the
-		// set is dropped (WP_PLUGIN_DIR inside WP_CONTENT_DIR, for example).
+		// set is dropped (the plugins folder inside the content folder, for example).
 		$candidates = array(
 			array( self::wp_root(), 'wordpress', '' ),
-			array( WP_CONTENT_DIR, 'content', 'wp-content/' ),
-			array( WP_PLUGIN_DIR, 'plugins', 'wp-content/plugins/' ),
-			array( WPMU_PLUGIN_DIR, 'mu-plugins', 'wp-content/mu-plugins/' ),
+			array( self::content_dir(), 'content', 'wp-content/' ),
+			array( self::plugins_dir(), 'plugins', 'wp-content/plugins/' ),
+			array( self::mu_plugins_dir(), 'mu-plugins', 'wp-content/mu-plugins/' ),
 			array( self::uploads_basedir(), 'uploads', 'wp-content/uploads/' ),
 		);
 		$full = array( $root );
@@ -449,7 +528,7 @@ class Paths {
 
 	/**
 	 * Name of a file outside the scan root relative to the WordPress folder
-	 * (WP_CONTENT_DIR/cache/x.php gives "wp-content/cache/x.php"), '' when
+	 * (a file in the content folder's cache/ gives "wp-content/cache/x.php"), '' when
 	 * the file is not in a folder of the scan set that has such a name.
 	 *
 	 * @param string $abs Absolute path.
@@ -831,7 +910,7 @@ class Paths {
 		if ( self::is_absolute( $rel ) ) {
 			// A file outside the scan root: the exclusions are written relative to
 			// the WordPress folder ("wp-content/cache/"), so they are also tested
-			// against the name the file has there (WP_CONTENT_DIR files as
+			// against the name the file has there (content folder files as
 			// "wp-content/...", plugins as "wp-content/plugins/...").
 			$alias = self::alias( $rel );
 			if ( '' !== $alias && self::matches_exclusions( $alias ) ) {

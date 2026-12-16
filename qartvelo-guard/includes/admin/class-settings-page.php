@@ -457,8 +457,7 @@ class Settings_Page {
 			'info' => array( 'info', __( 'Info', 'qartvelo-guard' ) ),
 		);
 		$actions = array(
-			'write_htaccess' => __( 'Add the rule for me', 'qartvelo-guard' ),
-			'probe'          => __( 'Run a live test', 'qartvelo-guard' ),
+			'probe' => __( 'Run a live test', 'qartvelo-guard' ),
 		);
 		echo '<ul class="wpcs-checks wpcs-checks--detailed">';
 		foreach ( $checks as $check ) {
@@ -523,9 +522,6 @@ class Settings_Page {
 			if ( $with_actions && ! empty( $check['actions'] ) ) {
 				echo '<div class="wpcs-check__actions">';
 				foreach ( (array) $check['actions'] as $action ) {
-					if ( $auto && 'write_htaccess' === $action ) {
-						continue; // The one-click fix above does the same.
-					}
 					if ( isset( $actions[ $action ] ) ) {
 						echo '<button type="submit" name="wpcs_do" value="' . esc_attr( $action ) . '" class="button button-small">' . esc_html( $actions[ $action ] ) . '</button>';
 					}
@@ -2068,13 +2064,10 @@ class Settings_Page {
 		);
 		echo wp_kses( '<h3 class="wpcs-subhead">' . esc_html__( 'Apache and LiteSpeed', 'qartvelo-guard' ) . ' ' . $labels[ $status ] . '</h3>', Kses::allowed() );
 		if ( 'nginx' === $server ) {
-			// nginx never reads .htaccess: no button that would only look like a fix.
 			echo '<p class="wpcs-muted">' . esc_html__( 'This server runs nginx, which ignores .htaccess files. Use the nginx rule below instead.', 'qartvelo-guard' ) . '</p>';
 		} else {
-			echo '<div class="wpcs-row wpcs-card__actions">';
-			echo '<a class="button" href="' . esc_url( $this->action_url( 'write_htaccess' ) ) . '"><span class="dashicons dashicons-media-text" aria-hidden="true"></span>' . esc_html( 'ours' === $status ? __( 'Refresh uploads/.htaccess rules', 'qartvelo-guard' ) : __( 'Write uploads/.htaccess for me', 'qartvelo-guard' ) ) . '</a>';
-			echo '<span class="wpcs-muted wpcs-inline-help">' . esc_html__( 'Adds the block between markers and keeps everything else, then tests that PHP no longer runs in uploads. If the server answers with an error, or PHP still runs, the change is undone.', 'qartvelo-guard' ) . '</span>';
-			echo '</div>';
+			// The plugin never writes into the shared uploads folder: the rules are added by hand.
+			echo '<p class="wpcs-muted">' . esc_html__( 'Add these lines by hand to the .htaccess file of the uploads folder (create it if it does not exist, and keep anything already in it). Qartvelo Guard does not write into the shared uploads folder.', 'qartvelo-guard' ) . '</p>';
 		}
 		echo wp_kses( self::commands( $tools->apache_uploads_rules(), Sysadmin_Tools::uploads_htaccess_label(), '', 'none' === $status && 'nginx' !== $server ), Kses::allowed() );
 
@@ -2087,13 +2080,6 @@ class Settings_Page {
 		$perms_open = self::is_open( self::check_status( $by_id, 'wp_config_perms' ) ) || 'fail' === self::check_status( $by_id, 'data_dir' );
 		echo '<p class="wpcs-muted">' . esc_html__( 'Safe owners and permissions for the WordPress folder, wp-config.php and the data folder.', 'qartvelo-guard' ) . '</p>';
 		echo wp_kses( self::commands( $tools->permission_commands(), __( 'Shell (as root)', 'qartvelo-guard' ), '', $perms_open ), Kses::allowed() );
-		echo '<p class="wpcs-muted">';
-		printf(
-			/* translators: %s: link to the environment check */
-			esc_html__( 'To test whether PHP really is blocked in uploads, run the live test in the %s.', 'qartvelo-guard' ),
-			'<a href="' . esc_url( Sysadmin_Tools::wizard_url( 'environment' ) ) . '">' . esc_html__( 'environment check', 'qartvelo-guard' ) . '</a>'
-		);
-		echo '</p>';
 		$this->card_close();
 	}
 

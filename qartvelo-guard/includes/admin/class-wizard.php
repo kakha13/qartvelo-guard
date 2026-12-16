@@ -669,11 +669,9 @@ class Wizard {
 			<?php if ( 'nginx' === $server ) : ?>
 				<p class="wpcs-muted"><?php esc_html_e( 'This server runs nginx, which ignores .htaccess files. Add these rules to the server block:', 'qartvelo-guard' ); ?></p>
 				<?php echo wp_kses( Settings_Page::code( $tools->nginx_rules() ), Kses::allowed() ); ?>
-			<?php elseif ( 'ours' !== $status ) : ?>
-				<button type="submit" name="wpcs_do" value="write_htaccess" class="button">
-					<span class="dashicons dashicons-media-text" aria-hidden="true"></span><?php esc_html_e( 'Add the rule to uploads/.htaccess', 'qartvelo-guard' ); ?>
-				</button>
-				<span class="wpcs-muted wpcs-inline-help"><?php esc_html_e( 'Existing content is kept. If the server rejects the rule, it is removed again automatically.', 'qartvelo-guard' ); ?></span>
+			<?php elseif ( 'none' === $status ) : ?>
+				<p class="wpcs-muted"><?php esc_html_e( 'Add these lines by hand to the .htaccess file of the uploads folder (create it if it does not exist, and keep anything already in it). Qartvelo Guard does not write into the shared uploads folder.', 'qartvelo-guard' ); ?></p>
+				<?php echo wp_kses( Settings_Page::code( $tools->apache_uploads_rules(), Sysadmin_Tools::uploads_htaccess_label() ), Kses::allowed() ); ?>
 			<?php endif; ?>
 		</div>
 

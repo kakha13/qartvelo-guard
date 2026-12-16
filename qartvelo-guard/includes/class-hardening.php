@@ -33,7 +33,7 @@ class Hardening {
 	 * are left out on purpose: they change how every request starts, so they
 	 * need their own click.
 	 */
-	const AUTO = array( 'data_dir', 'wp_config_perms', 'world_writable', 'file_edit', 'uploads_php', 'hmac_key' );
+	const AUTO = array( 'data_dir', 'wp_config_perms', 'world_writable', 'file_edit', 'hmac_key' );
 
 	public function register() {
 		add_filter( 'wpcybersec_diagnostics', array( $this, 'enrich' ), 20 );
@@ -332,16 +332,6 @@ class Hardening {
 					/* translators: %s: time ago */
 					'description' => sprintf( __( 'Your real cron job last ran %s ago, so page visits no longer need to trigger background work. Adds DISABLE_WP_CRON to wp-config.php.', 'qartvelo-guard' ), human_time_diff( $last ) ),
 				);
-
-			case 'uploads_php':
-				if ( in_array( $this->server_type(), array( 'nginx', 'iis' ), true ) ) {
-					return null; // Neither reads .htaccess: the by-hand steps apply.
-				}
-				return array(
-					'id'          => 'uploads_php',
-					'label'       => __( 'Block PHP in uploads', 'qartvelo-guard' ),
-					'description' => __( 'Adds a rule to wp-content/uploads/.htaccess so a PHP file placed in uploads can never run. It is tested right away and removed again if the server rejects it.', 'qartvelo-guard' ),
-				);
 		}
 		return null;
 	}
@@ -424,7 +414,7 @@ class Hardening {
 					return $this->for_panel(
 						'web_rules',
 						array(
-							array( 'text' => __( 'IIS ignores .htaccess files. Save this as web.config inside wp-content/uploads (or merge the rules into the one that is there), then run the live test again:', 'qartvelo-guard' ), 'code' => Sysadmin_Tools::iis_uploads_rule() ),
+							array( 'text' => __( 'IIS ignores .htaccess files. Save this as web.config inside wp-content/uploads (or merge the rules into the one that is there):', 'qartvelo-guard' ), 'code' => Sysadmin_Tools::iis_uploads_rule() ),
 						)
 					);
 				}
@@ -591,9 +581,6 @@ class Hardening {
 			case 'data_dir':
 			case 'quarantine_web':
 				$result = $this->fix_data_dir();
-				break;
-			case 'uploads_php':
-				$result = $this->fix_uploads_php();
 				break;
 			case 'hmac_key':
 				$result = $this->fix_hmac_key();
@@ -1215,25 +1202,6 @@ class Hardening {
 		$active = '' !== $token && hash_equals( $token, (string) $given ) && defined( 'WPCYBERSEC_GUARD_ACTIVE' );
 		nocache_headers();
 		wp_send_json( array( 'active' => $active ) );
-	}
-
-	/**
-	 * @return string|\WP_Error String = applied, with what the live test showed.
-	 */
-	private function fix_uploads_php() {
-		$sysadmin = wpcybersec()->sysadmin;
-		if ( ! is_object( $sysadmin ) || ! method_exists( $sysadmin, 'write_uploads_htaccess' ) ) {
-			return new \WP_Error( 'wpcybersec_fix', __( 'This fix is not available.', 'qartvelo-guard' ) );
-		}
-		$result = $sysadmin->write_uploads_htaccess();
-		if ( is_wp_error( $result ) ) {
-			return $result;
-		}
-		if ( 'unverified' === $result ) {
-			// Not "Fixed": nothing proved that PHP stopped running there.
-			return __( 'The rules are in uploads/.htaccess, but the site could not test itself, so it is not confirmed that PHP no longer runs in uploads. Run the live test under Settings > Advanced > Web server later.', 'qartvelo-guard' );
-		}
-		return __( 'PHP no longer runs in the uploads folder (checked with a live test).', 'qartvelo-guard' );
 	}
 
 	/* ------------------------------------------------------------------ */

@@ -100,7 +100,7 @@ class Scan_Job {
 	/** Examples kept in the state for the summary and the log. */
 	const EXAMPLES = 5;
 
-	/** WordPress drop-ins (loaded from the top of WP_CONTENT_DIR); never moved to quarantine automatically. */
+	/** WordPress drop-ins (loaded from the top of the content folder); never moved to quarantine automatically. */
 	const DROPINS = array( 'advanced-cache.php', 'db.php', 'db-error.php', 'install.php', 'maintenance.php', 'object-cache.php', 'php-error.php', 'fatal-error-handler.php', 'sunrise.php', 'blog-deleted.php', 'blog-inactive.php', 'blog-suspended.php' );
 
 	const BATCH          = 50;
@@ -1988,7 +1988,7 @@ class Scan_Job {
 	/**
 	 * Files WordPress or a cache plugin writes and loads, which are never
 	 * moved to quarantine automatically (they are still reported):
-	 *   dropin     a drop-in name at the top of WP_CONTENT_DIR
+	 *   dropin     a drop-in name at the top of the content folder
 	 *              (advanced-cache.php, object-cache.php, db.php, sunrise.php...);
 	 *   generated  wp-content/cache/, wp-content/litespeed/,
 	 *              wp-content/wp-rocket-config/, wp-content/w3tc-config/ and
@@ -2001,8 +2001,8 @@ class Scan_Job {
 	public static function generated_kind( $abs ) {
 		static $roots = null;
 		if ( null === $roots ) {
-			$roots = array( trailingslashit( wp_normalize_path( WP_CONTENT_DIR ) ) );
-			$real  = realpath( WP_CONTENT_DIR );
+			$roots = array( Paths::content_dir() );
+			$real  = realpath( Paths::content_dir() );
 			if ( $real ) {
 				$roots[] = trailingslashit( wp_normalize_path( $real ) );
 			}

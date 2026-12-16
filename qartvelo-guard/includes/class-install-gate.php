@@ -336,7 +336,7 @@ class Install_Gate {
 			// Remembered for Reports > Recent changes ("<Plugin> update" explains these files).
 			// A language pack by its folder, not file by file: one pack has up to a
 			// hundred files, and the list of marks is short (Recent_Changes::MAX_MARKS).
-			$lang  = untrailingslashit( wp_normalize_path( WP_LANG_DIR ) );
+			$lang  = untrailingslashit( Paths::lang_dir() );
 			$files = array_slice( $this->rebaseline_files, $files_before );
 			foreach ( $files as $k => $file ) {
 				if ( Storage::is_within( $file, $lang ) ) {
@@ -371,7 +371,7 @@ class Install_Gate {
 		$action = isset( $hook_extra['action'] ) ? (string) $hook_extra['action'] : '';
 
 		if ( 'plugin' === $type ) {
-			$plugin_dir = wp_normalize_path( WP_PLUGIN_DIR );
+			$plugin_dir = untrailingslashit( Paths::plugins_dir() );
 			$plugins    = array();
 			if ( ! empty( $hook_extra['plugins'] ) && is_array( $hook_extra['plugins'] ) ) {
 				$plugins = $hook_extra['plugins'];
@@ -422,7 +422,7 @@ class Install_Gate {
 			if ( 'install' === $action ) {
 				$dest = $this->result_destination( $upgrader );
 				if ( $dest ) {
-					$this->add_dir( $dest, wp_normalize_path( WP_CONTENT_DIR ) );
+					$this->add_dir( $dest, untrailingslashit( Paths::content_dir() ) );
 				}
 			}
 			return;
@@ -431,7 +431,7 @@ class Install_Gate {
 		if ( 'core' === $type ) {
 			$abspath = untrailingslashit( Paths::wp_root() );
 			$this->add_dir( $abspath . '/wp-admin', $abspath );
-			$this->add_dir( $abspath . '/' . WPINC, $abspath );
+			$this->add_dir( untrailingslashit( Paths::includes_dir() ), $abspath );
 			$root_files = (array) glob( $abspath . '/wp-*.php' );
 			$root_files[] = $abspath . '/index.php';
 			$root_files[] = $abspath . '/xmlrpc.php';
@@ -448,7 +448,7 @@ class Install_Gate {
 			// next scan. version.php was just written, so it names the new package.
 			$scanner = wpcybersec()->scanner;
 			if ( $scanner && method_exists( $scanner, 'package_locale' ) && 'en_US' !== $scanner->package_locale() ) {
-				$lang = untrailingslashit( wp_normalize_path( WP_LANG_DIR ) );
+				$lang = untrailingslashit( Paths::lang_dir() );
 				$this->add_dir( $lang, dirname( $lang ) );
 				// The updater copies over that folder and does not empty it: a file
 				// that was not trusted before did not come from the package.
@@ -464,7 +464,7 @@ class Install_Gate {
 			// never part of a language pack) are left for the next scan. The
 			// upgrader names every pack it worked on, also one that failed, which
 			// is why the list alone is not enough (see package_result()).
-			$lang  = untrailingslashit( wp_normalize_path( WP_LANG_DIR ) );
+			$lang  = untrailingslashit( Paths::lang_dir() );
 			$packs = isset( $hook_extra['translations'] ) && is_array( $hook_extra['translations'] ) ? $hook_extra['translations'] : array();
 			foreach ( $packs as $pack ) {
 				$key = is_array( $pack ) ? self::translation_key( $pack ) : '';
@@ -563,7 +563,7 @@ class Install_Gate {
 				$done = $dirs;
 			}
 			// Counted apart for the log: files of language packs, and core root files and single file plugins.
-			$lang       = untrailingslashit( wp_normalize_path( WP_LANG_DIR ) );
+			$lang       = untrailingslashit( Paths::lang_dir() );
 			$lang_files = array();
 			foreach ( $files as $k => $file ) {
 				if ( Storage::is_within( $file, $lang ) ) {
@@ -820,7 +820,7 @@ class Install_Gate {
 		if ( '' === $slug || '' === sanitize_key( $slug ) || '.' === $slug || '..' === $slug ) {
 			return '';
 		}
-		$dir = ( 'theme' === $type ? get_theme_root() : WP_PLUGIN_DIR ) . '/' . $slug;
+		$dir = ( 'theme' === $type ? trailingslashit( get_theme_root() ) : Paths::plugins_dir() ) . $slug;
 		return @is_dir( $dir ) ? untrailingslashit( wp_normalize_path( $dir ) ) : ''; // phpcs:ignore WordPress.PHP.NoSilencedErrors
 	}
 
@@ -1004,10 +1004,10 @@ class Install_Gate {
 		}
 		$pairs = array();
 		if ( method_exists( $wp_filesystem, 'wp_content_dir' ) ) {
-			$pairs[] = array( (string) $wp_filesystem->wp_content_dir(), WP_CONTENT_DIR );
+			$pairs[] = array( (string) $wp_filesystem->wp_content_dir(), Paths::content_dir() );
 		}
 		if ( method_exists( $wp_filesystem, 'wp_plugins_dir' ) ) {
-			$pairs[] = array( (string) $wp_filesystem->wp_plugins_dir(), WP_PLUGIN_DIR );
+			$pairs[] = array( (string) $wp_filesystem->wp_plugins_dir(), Paths::plugins_dir() );
 		}
 		if ( method_exists( $wp_filesystem, 'abspath' ) ) {
 			$pairs[] = array( (string) $wp_filesystem->abspath(), Paths::wp_root() );
@@ -1207,7 +1207,7 @@ class Install_Gate {
 	private function discard_working_dir( $remote_source ) {
 		$fs_path     = untrailingslashit( wp_normalize_path( (string) $remote_source ) );
 		$local       = untrailingslashit( self::local_path( $fs_path ) );
-		$upgrade_dir = trailingslashit( wp_normalize_path( WP_CONTENT_DIR ) ) . 'upgrade';
+		$upgrade_dir = Paths::content_dir() . 'upgrade';
 		if ( '' === $fs_path || '' === $local || ! is_dir( $local ) || ! is_dir( $upgrade_dir ) ) {
 			return;
 		}

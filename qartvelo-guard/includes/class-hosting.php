@@ -269,7 +269,7 @@ class Hosting {
 			case 'server_software':
 				return isset( $_SERVER['SERVER_SOFTWARE'] ) ? sanitize_text_field( wp_unslash( (string) $_SERVER['SERVER_SOFTWARE'] ) ) : '';
 			case 'mu_dir':
-				return (string) WPMU_PLUGIN_DIR;
+				return Paths::mu_plugins_dir();
 		}
 		return '';
 	}
@@ -1185,7 +1185,7 @@ class Hosting {
 			case 'siteground:prepend':
 				return array( self::s( __( 'SiteGround sets PHP values in Site Tools > Devs > PHP Manager > PHP Variables. If auto_prepend_file is not offered there, ask SiteGround support to set it for the site to:', 'qartvelo-guard' ), $c['boot'] ) );
 			case 'siteground:web_rules':
-				return array( self::s( __( 'SiteGround runs Apache, which reads .htaccess: use the "Write uploads/.htaccess for me" button (Settings > Advanced > Web server), or add these lines to wp-content/uploads/.htaccess with File Manager:', 'qartvelo-guard' ), $tools->apache_uploads_rules() ) );
+				return array( self::s( __( 'SiteGround runs Apache, which reads .htaccess. In Site Tools open Site > File Manager, go to wp-content/uploads and add these lines to the .htaccess file there (create it if it does not exist; keep anything already in it):', 'qartvelo-guard' ), $tools->apache_uploads_rules() ) );
 			case 'siteground:clamav':
 				return array( self::s( __( 'ClamAV cannot be installed on SiteGround. Its Site Scanner add-on scans the site\'s files.', 'qartvelo-guard' ) ) );
 			case 'pantheon:cron':
@@ -1670,7 +1670,7 @@ class Hosting {
 		if ( $c['in_root'] ) {
 			$nginx .= "\n" . $tools->nginx_data_rule();
 		}
-		$apache = __( 'Apache and LiteSpeed read .htaccess: the "Write uploads/.htaccess for me" button (Settings > Advanced > Web server) adds and tests the rule. By hand, add these lines to wp-content/uploads/.htaccess with File Manager:', 'qartvelo-guard' );
+		$apache = __( 'Apache and LiteSpeed read .htaccess. With File Manager (or SFTP), add these lines to wp-content/uploads/.htaccess by hand (create the file if it does not exist; keep anything already in it):', 'qartvelo-guard' );
 		$ht     = $tools->apache_uploads_rules();
 		$web    = isset( $info['web_server'] ) ? (string) $info['web_server'] : '';
 		switch ( $id ) {
@@ -1700,7 +1700,7 @@ class Hosting {
 				}
 				return array(
 					self::s( __( 'OpenLiteSpeed only reads rewrite rules from .htaccess files (the <FilesMatch> and php_flag lines of the Apache rule are ignored). In CyberPanel open Websites > List Websites > Manage > Rewrite Rules and add these lines above the WordPress rules, then Save:', 'qartvelo-guard' ), str_replace( '\\-', '-', $rule ) ),
-					self::s( __( 'If a test PHP file in uploads still runs afterwards, restart OpenLiteSpeed (systemctl restart lsws) and run the live test again.', 'qartvelo-guard' ) ),
+					self::s( __( 'If the rules do not take effect, restart OpenLiteSpeed (systemctl restart lsws).', 'qartvelo-guard' ) ),
 				);
 			case 'aapanel':
 				if ( 'apache' === $web || 'litespeed' === $web ) {
@@ -1743,7 +1743,7 @@ class Hosting {
 			case 'forge':
 				return array( self::s( __( 'In Forge open the site and edit its Nginx configuration. Paste this inside the server block and save (Forge reloads nginx):', 'qartvelo-guard' ), $nginx ) );
 			case 'cloudways':
-				return array( self::s( __( 'On the Hybrid stack (nginx with Apache behind it) the uploads .htaccess rule works: use the button or add these lines to wp-content/uploads/.htaccess with SFTP. The nginx-only Lightning stack ignores .htaccess and allows no custom nginx rules: ask Cloudways support.', 'qartvelo-guard' ), $ht ) );
+				return array( self::s( __( 'On the Hybrid stack (nginx with Apache behind it) the uploads .htaccess rule works: add these lines to wp-content/uploads/.htaccess by hand with SFTP. The nginx-only Lightning stack ignores .htaccess and allows no custom nginx rules: ask Cloudways support.', 'qartvelo-guard' ), $ht ) );
 			case 'hostinger':
 				return array( self::s( $apache, $ht ) );
 		}

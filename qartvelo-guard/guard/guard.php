@@ -690,8 +690,9 @@ if ( ! defined( 'WPCYBERSEC_GUARD_ACTIVE' ) ) {
 					$note = 'too_large'; // Refused without a copy; the admin can still approve the hash.
 				} else {
 					// Named by content, so the same bytes sent again do not take more space.
+					// Stored gzip-compressed: nothing in the quarantine can run or be served as it was.
 					$dir  = $config['quarantine_dir'] . '/' . gmdate( 'Y' ) . '/' . gmdate( 'm' );
-					$dest = $dir . '/' . $sha256 . ( $exec ? '-x' : '' ) . '.bin';
+					$dest = $dir . '/' . $sha256 . ( $exec ? '-x' : '' ) . '.gz';
 					if ( ! @is_file( $dest ) ) {
 						$note = self::copy_into_quarantine( $config, $tmp, $dir, $dest, $size );
 						if ( '' === $note ) {
@@ -747,7 +748,7 @@ if ( ! defined( 'WPCYBERSEC_GUARD_ACTIVE' ) ) {
 			}
 
 			/**
-			 * Copies the upload to $dest when the quarantine has room.
+			 * Stores the upload gzip-compressed at $dest when the quarantine has room.
 			 *
 			 * @param array  $config Config.
 			 * @param string $tmp    Temp path.
@@ -774,13 +775,9 @@ if ( ! defined( 'WPCYBERSEC_GUARD_ACTIVE' ) ) {
 					self::fail( new Exception( 'cannot create ' . $dir . '; an upload was refused without a copy' ) );
 					return 'copy_failed';
 				}
-				// Copy to a temporary name first, so a half-written copy is never taken for a held file.
+				// Written to a temporary name first, so a half-written copy is never taken for a held file.
 				$part = $dest . '.' . self::random_name() . '.part';
-				$ok   = @copy( $tmp, $part );
-				if ( $ok ) {
-					clearstatcache();
-					$ok = (int) @filesize( $part ) === (int) $size && @rename( $part, $dest ); // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- runs before WordPress is loaded, so the WordPress filesystem API does not exist.
-				}
+				$ok   = self::compress_file( $tmp, $part ) === (int) $size && @rename( $part, $dest ); // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- runs before WordPress is loaded, so the WordPress filesystem API does not exist.
 				if ( ! $ok ) {
 					@unlink( $part ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink -- runs before WordPress is loaded, so the WordPress filesystem API does not exist.
 					self::fail( new Exception( 'cannot copy an upload into ' . $dir . '; it was refused without a copy' ) );
@@ -788,6 +785,41 @@ if ( ! defined( 'WPCYBERSEC_GUARD_ACTIVE' ) ) {
 				}
 				@chmod( $dest, 0600 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- runs before WordPress is loaded, so the WordPress filesystem API does not exist.
 				return '';
+			}
+
+			/**
+			 * Writes $src gzip-compressed to $dest in chunks.
+			 *
+			 * @param string $src  Source file.
+			 * @param string $dest Target file.
+			 * @return int Bytes read from $src, -1 on failure (or when zlib is missing).
+			 */
+			private static function compress_file( $src, $dest ) {
+				if ( ! function_exists( 'gzopen' ) ) {
+					return -1;
+				}
+				$in  = @fopen( $src, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions -- runs before WordPress is loaded, so the WordPress filesystem API does not exist.
+				$out = $in ? @gzopen( $dest, 'wb6' ) : false;
+				$ok  = $in && $out;
+				$len = 0;
+				while ( $ok && ! @feof( $in ) ) {
+					$chunk = @fread( $in, 1048576 ); // phpcs:ignore WordPress.WP.AlternativeFunctions -- runs before WordPress is loaded, so the WordPress filesystem API does not exist.
+					if ( false === $chunk ) {
+						$ok = false;
+						break;
+					}
+					if ( '' !== $chunk ) {
+						$ok   = @gzwrite( $out, $chunk ) === strlen( $chunk );
+						$len += strlen( $chunk );
+					}
+				}
+				if ( $in ) {
+					@fclose( $in ); // phpcs:ignore WordPress.WP.AlternativeFunctions -- runs before WordPress is loaded, so the WordPress filesystem API does not exist.
+				}
+				if ( $out ) {
+					$ok = @gzclose( $out ) && $ok;
+				}
+				return $ok ? $len : -1;
 			}
 
 			/**
@@ -802,10 +834,8 @@ if ( ! defined( 'WPCYBERSEC_GUARD_ACTIVE' ) ) {
 					'files' => 0,
 					'bytes' => 0,
 				);
-				$list  = @glob( $config['quarantine_dir'] . '/*/*/*.bin', GLOB_NOSORT );
-				if ( ! is_array( $list ) ) {
-					return $usage;
-				}
+				// .gz since 1.2.1, .bin before.
+				$list = array_merge( (array) @glob( $config['quarantine_dir'] . '/*/*/*.gz', GLOB_NOSORT ), (array) @glob( $config['quarantine_dir'] . '/*/*/*.bin', GLOB_NOSORT ) );
 				foreach ( $list as $path ) {
 					++$usage['files'];
 					$usage['bytes'] += (int) @filesize( $path );

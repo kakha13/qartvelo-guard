@@ -12,11 +12,11 @@ defined( 'ABSPATH' ) || exit;
 
 /**
  * The plugin first tries every file change from the admin panel (one-click
- * fixes, uploads/.htaccess, the guard's .user.ini or .htaccess line,
- * wp-config.php edits, the data folder move). When the server does not allow
- * it, the step lands here, together with what can never be done from PHP:
- * a real cron job, installing ClamAV or Linux Malware Detect, and fixes this
- * server has no automatic way for.
+ * fixes, the guard's .user.ini or .htaccess line, wp-config.php edits, the
+ * data folder move). When the server does not allow it, the step lands here,
+ * together with what can never be done from PHP: a real cron job, installing
+ * ClamAV or Linux Malware Detect, and fixes the plugin never makes by itself
+ * (blocking PHP in the shared uploads folder).
  *
  * Failed attempts are remembered in a small option (id => { at, message })
  * so a click that failed shows up here with the server's error, and are
@@ -36,12 +36,18 @@ class Developer_Instructions {
 	const MAX_FAILURES = 20;
 
 	/**
+	 * Ids of failed attempts that versions before 1.2.1 recorded for the
+	 * removed "Write uploads/.htaccess for me" button. Their messages refer to
+	 * a button that no longer exists, so they are ignored; the open check
+	 * still lists the by-hand steps.
+	 */
+	const RETIRED = array( 'uploads_htaccess', 'write_htaccess', 'uploads_php' );
+
+	/**
 	 * Fix ids that one entry stands for (several actions fix the same thing).
 	 */
 	const ALIASES = array(
 		'quarantine_web'       => 'data_dir',
-		'uploads_htaccess'     => 'uploads_php',
-		'write_htaccess'       => 'uploads_php',
 		'guard_install'        => 'guard',
 		'guard_write_user_ini' => 'guard',
 		'guard_htaccess'       => 'guard',
@@ -113,6 +119,9 @@ class Developer_Instructions {
 		$all = Network::get_option( self::FAILURES_OPTION, array() );
 		$out = array();
 		foreach ( is_array( $all ) ? $all : array() as $id => $row ) {
+			if ( in_array( (string) $id, self::RETIRED, true ) ) {
+				continue;
+			}
 			if ( is_array( $row ) && isset( $row['at'], $row['message'] ) ) {
 				$out[ self::canonical( (string) $id ) ] = array(
 					'at'      => (int) $row['at'],
@@ -429,24 +438,21 @@ class Developer_Instructions {
 			case 'uploads_php':
 				$entry['title'] = __( 'Block PHP in the uploads folder', 'qartvelo-guard' );
 				if ( '' === $entry['why'] ) {
-					$entry['why'] = __( 'A PHP file dropped into uploads by a vulnerable plugin could run. The rule could not be written from the admin panel.', 'qartvelo-guard' );
+					$entry['why'] = __( 'A PHP file dropped into uploads by a vulnerable plugin could run. Qartvelo Guard does not write into the shared uploads folder, so the rule is added by hand.', 'qartvelo-guard' );
 				}
-				if ( $tools && 'nginx' !== Sysadmin_Tools::server_type() ) {
+				if ( $tools && ! in_array( Sysadmin_Tools::server_type(), array( 'nginx', 'iis' ), true ) ) {
 					$uploads        = wp_upload_dir( null, false );
 					$file           = ! empty( $uploads['basedir'] ) ? trailingslashit( wp_normalize_path( $uploads['basedir'] ) ) . '.htaccess' : 'wp-content/uploads/.htaccess';
-					$entry['steps'] = array(
+					$entry['steps'] = self::panel(
+						'web_rules',
 						array(
-							/* translators: %s: file path */
-							'text' => sprintf( __( 'Add these lines to %s (create the file if it does not exist; keep anything already in it):', 'qartvelo-guard' ), $file ),
-							'code' => $tools->apache_uploads_rules(),
-						),
-						array(
-							/* translators: %s: web server user name */
-							'text' => sprintf( __( 'Or make the file writable for the web server user (%s here) and press the button in Settings > Advanced > Web server again:', 'qartvelo-guard' ), $user ),
-							'code' => 'touch ' . Sysadmin_Tools::shell_arg( $file ) . "\nchown " . $user . ' ' . Sysadmin_Tools::shell_arg( $file ),
-						),
+							array(
+								/* translators: %s: file path */
+								'text' => sprintf( __( 'Add these lines to %s (create the file if it does not exist; keep anything already in it):', 'qartvelo-guard' ), $file ),
+								'code' => $tools->apache_uploads_rules(),
+							),
+						)
 					);
-					$entry['steps'] = self::panel( 'web_rules', $entry['steps'] );
 				}
 				break;
 

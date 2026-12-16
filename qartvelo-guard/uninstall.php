@@ -42,7 +42,15 @@ function wpcybersec_uninstall_option( $name, $default = '' ) {
  */
 // Before 1.1.0 the default folder was wp-content/wpcybersec; it is now a
 // random folder inside uploads/qartvelo-guard of the main site (Storage::default_dir()).
-$wpcybersec_legacy = untrailingslashit( wp_normalize_path( WP_CONTENT_DIR ) ) . '/wpcybersec';
+// The content folder as WordPress's filesystem API gives it (Paths::content_dir()).
+if ( ! class_exists( 'WP_Filesystem_Base', false ) ) {
+	require_once ABSPATH . 'wp-admin/includes/class-wp-filesystem-base.php';
+}
+if ( ! class_exists( 'WP_Filesystem_Direct', false ) ) {
+	require_once ABSPATH . 'wp-admin/includes/class-wp-filesystem-direct.php';
+}
+$wpcybersec_fs     = new WP_Filesystem_Direct( null );
+$wpcybersec_legacy = trailingslashit( wp_normalize_path( (string) $wpcybersec_fs->wp_content_dir() ) ) . 'wpcybersec';
 if ( is_multisite() && ! is_main_site() ) {
 	switch_to_blog( get_main_site_id() );
 	$wpcybersec_uploads = wp_upload_dir( null, false );
@@ -156,7 +164,8 @@ if ( $wpcybersec_delete ) {
 	}
 
 	// The guard lines in .user.ini and .htaccess of the WordPress folder (and the
-	// front controller folder), and the PHP block in the uploads .htaccess.
+	// front controller folder). Since 1.2.1 the plugin no longer writes to the
+	// uploads .htaccess: rules found there were added by hand and stay.
 	$wpcybersec_ini_name = (string) ini_get( 'user_ini.filename' );
 	$wpcybersec_ini_name = '' === $wpcybersec_ini_name ? '.user.ini' : $wpcybersec_ini_name;
 	$wpcybersec_wiring   = array_unique( array_filter( array( trailingslashit( wp_normalize_path( $wpcybersec_wp_dir ) ), $wpcybersec_front ) ) );
@@ -189,20 +198,10 @@ if ( $wpcybersec_delete ) {
 			}
 		}
 	}
-	$wpcybersec_up      = wp_upload_dir( null, false );
-	if ( is_multisite() && ! is_main_site() ) {
-		switch_to_blog( get_main_site_id() );
-		$wpcybersec_up = wp_upload_dir( null, false );
-		restore_current_blog();
-	}
 	$wpcybersec_htaccess_files = array();
 	foreach ( $wpcybersec_wiring as $wpcybersec_dir ) {
 		$wpcybersec_htaccess_files[] = array( $wpcybersec_dir . '.htaccess', 'Qartvelo Guard early guard' );
 		$wpcybersec_htaccess_files[] = array( $wpcybersec_dir . '.htaccess', 'CyberGate Security Guard' ); // Before 1.1.0.
-	}
-	if ( ! empty( $wpcybersec_up['basedir'] ) ) {
-		$wpcybersec_htaccess_files[] = array( untrailingslashit( wp_normalize_path( $wpcybersec_up['basedir'] ) ) . '/.htaccess', 'Qartvelo Guard' );
-		$wpcybersec_htaccess_files[] = array( untrailingslashit( wp_normalize_path( $wpcybersec_up['basedir'] ) ) . '/.htaccess', 'CyberGate Security' ); // Before 1.1.0.
 	}
 	foreach ( $wpcybersec_htaccess_files as $wpcybersec_pair ) {
 		list( $wpcybersec_file, $wpcybersec_marker ) = $wpcybersec_pair;
@@ -236,7 +235,7 @@ foreach ( array_unique( array_filter( array( $wpcybersec_data, $wpcybersec_defau
 	}
 	foreach ( (array) scandir( $wpcybersec_backups ) as $wpcybersec_name ) {
 		$wpcybersec_file = $wpcybersec_backups . '/' . $wpcybersec_name;
-		if ( ( is_file( $wpcybersec_file ) || is_link( $wpcybersec_file ) ) && ( preg_match( '/^wp-config-[0-9-]+(-[a-z0-9]+)?(\.php)?\.bak$/', $wpcybersec_name ) || in_array( $wpcybersec_name, array( '.htaccess', 'index.php', 'web.config' ), true ) ) ) {
+		if ( ( is_file( $wpcybersec_file ) || is_link( $wpcybersec_file ) ) && ( preg_match( '/^wp-config-[0-9-]+(-[a-z0-9]+)?(\.php)?\.bak(\.gz)?$/', $wpcybersec_name ) || in_array( $wpcybersec_name, array( '.htaccess', 'index.php', 'web.config' ), true ) ) ) {
 			@unlink( $wpcybersec_file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.unlink_unlink -- direct file call: uninstall cannot ask for FTP credentials.
 		}
 	}
@@ -247,7 +246,7 @@ if ( ! $wpcybersec_delete ) {
 	return;
 }
 
-$wpcybersec_hooks  = array( 'wpcybersec_scheduled_scan', 'wpcybersec_scan_tick', 'wpcybersec_digest', 'wpcybersec_maintenance', 'wpcybersec_guard_import', 'wpcybersec_notify_flush', 'wpcybersec_stats_heartbeat' );
+$wpcybersec_hooks  = array( 'wpcybersec_scheduled_scan', 'wpcybersec_scan_tick', 'wpcybersec_digest', 'wpcybersec_maintenance', 'wpcybersec_guard_import', 'wpcybersec_notify_flush', 'wpcybersec_stats_heartbeat', 'wpcybersec_compress_quarantine' );
 $wpcybersec_tables = array( 'items', 'manifest', 'allowlist', 'log' );
 
 /**

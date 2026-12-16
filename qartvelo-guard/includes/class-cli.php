@@ -750,7 +750,7 @@ class Cli {
 	 * [--label=<label>]
 	 * : Label for a new entry, usually the file name.
 	 *
-	 * [--exec]
+	 * [--executable]
 	 * : Also allow these bytes under an executable name (.php, .phtml, .htaccess...). Without it the hash
 	 * only passes for non-executable files such as images, PDFs and ZIP files.
 	 *
@@ -771,7 +771,7 @@ class Cli {
 	 *
 	 *     $ wp wpcybersec allowlist list
 	 *     $ wp wpcybersec allowlist add 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae --label=logo.svg
-	 *     $ wp wpcybersec allowlist add 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 --label=helper.php --exec
+	 *     $ wp wpcybersec allowlist add 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 --label=helper.php --executable
 	 *     $ wp wpcybersec allowlist remove 12
 	 *
 	 * @param array $args       Positional arguments.
@@ -812,7 +812,7 @@ class Cli {
 				\WP_CLI::error( __( 'Give a SHA-256 hash (64 hexadecimal characters). Get one with: sha256sum <file>', 'qartvelo-guard' ) );
 			}
 			$label = (string) $this->flag( $assoc_args, 'label', '' );
-			$exec  = (bool) $this->flag( $assoc_args, 'exec', false );
+			$exec  = (bool) $this->flag( $assoc_args, 'executable', false );
 			$id    = $allowlist->allow_hash( strtolower( $value ), $label, __( 'Added with WP-CLI', 'qartvelo-guard' ), $exec );
 			if ( ! $id ) {
 				\WP_CLI::error( __( 'The hash could not be added.', 'qartvelo-guard' ) );
@@ -834,7 +834,7 @@ class Cli {
 				\WP_CLI::success( sprintf( __( 'Allowed. Files with this content will not be held again, including under executable names such as .php (entry #%d).', 'qartvelo-guard' ), $id ) );
 			} else {
 				/* translators: %d: entry id */
-				\WP_CLI::success( sprintf( __( 'Allowed. Files with this content will not be held again under non-executable names (entry #%d). Add --exec to also allow it as a .php or other executable file.', 'qartvelo-guard' ), $id ) );
+				\WP_CLI::success( sprintf( __( 'Allowed. Files with this content will not be held again under non-executable names (entry #%d). Add --executable to also allow it as a .php or other executable file.', 'qartvelo-guard' ), $id ) );
 			}
 			return;
 		}

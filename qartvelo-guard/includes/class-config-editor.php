@@ -490,6 +490,9 @@ class Config_Editor {
 
 	/**
 	 * Saves $old as a backup when the backups folder cannot be downloaded.
+	 * Backups are gzip-compressed (wp-config-<time>-<random>.bak.gz), so the
+	 * data folder never holds a plain copy of PHP code. To use one, download
+	 * it and unpack it (gunzip), then put the content back by hand.
 	 *
 	 * @param string $old Previous content of wp-config.php.
 	 * @return bool Whether a backup was written.
@@ -513,8 +516,7 @@ class Config_Editor {
 				$now   = microtime( true );
 				$micro = min( 999999, (int) floor( ( $now - floor( $now ) ) * 1000000 ) );
 				$file  = $dir . '/' . self::backup_name( gmdate( 'Ymd-His', (int) floor( $now ) ) . '-' . sprintf( '%06d', $micro ) );
-				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-				$written = false !== @file_put_contents( $file, $old, LOCK_EX );
+				$written = self::write_backup( $file, (string) $old );
 				if ( $written ) {
 					Fs::chmod( $file, 0600 );
 				} else {
@@ -564,12 +566,35 @@ class Config_Editor {
 		} catch ( \Throwable $e ) {
 			$random = strtolower( wp_generate_password( 32, false ) );
 		}
-		return 'wp-config-' . $stamp . '-' . $random . '.bak';
+		return 'wp-config-' . $stamp . '-' . $random . '.bak.gz';
 	}
 
 	/**
-	 * Gives backups with a guessable name (older versions used the timestamp
-	 * only) a random one, and keeps only the newest BACKUPS_KEEP.
+	 * Writes $content gzip-compressed to $file (mode 0600).
+	 *
+	 * @param string $file    Target.
+	 * @param string $content Plain content.
+	 * @return bool
+	 */
+	private static function write_backup( $file, $content ) {
+		$packed = function_exists( 'gzencode' ) ? gzencode( (string) $content, 6 ) : false;
+		if ( ! is_string( $packed ) ) {
+			return false; // Never a plain copy.
+		}
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.PHP.NoSilencedErrors -- compressed data into the plugin's own data folder; WP_Filesystem may ask for FTP credentials.
+		$ok = false !== @file_put_contents( $file, $packed, LOCK_EX );
+		if ( $ok ) {
+			Fs::chmod( $file, 0600 );
+		} else {
+			Fs::delete( $file );
+		}
+		return $ok;
+	}
+
+	/**
+	 * Compresses backups written before 1.2.1 (plain .bak, some with a
+	 * guessable timestamp-only name) into .bak.gz files with a random name,
+	 * and keeps only the newest BACKUPS_KEEP.
 	 */
 	public static function secure_backups() {
 		$dir = ( new Storage() )->path( 'backups' );
@@ -586,19 +611,24 @@ class Config_Editor {
 			if ( is_link( $file ) || ! is_file( $file ) ) {
 				continue;
 			}
+			$stamp = '';
 			if ( preg_match( '/^wp-config-(\d{8}-\d{6})\.php\.bak$/', $name, $m ) ) {
-				$new = self::backup_name( $m[1] . '-000000' );
-				if ( Fs::move( $file, $dir . '/' . $new ) ) {
-					Fs::chmod( $dir . '/' . $new, 0600 );
-					$keep[] = $new;
-				} else {
-					Fs::delete( $file );
-				}
+				$stamp = $m[1] . '-000000';
+			} elseif ( preg_match( '/^wp-config-(\d{8}-\d{6}-\d{6})-[a-z0-9]{32}\.bak$/', $name, $m ) ) {
+				$stamp = $m[1];
+			} elseif ( preg_match( '/^wp-config-\d{8}-\d{6}-\d{6}-[a-z0-9]{32}\.bak\.gz$/', $name ) ) {
+				$keep[] = $name;
+				continue;
+			} else {
 				continue;
 			}
-			if ( preg_match( '/^wp-config-\d{8}-\d{6}-\d{6}-[a-z0-9]{32}\.bak$/', $name ) ) {
-				$keep[] = $name;
+			// A plain backup of an older version: compressed, or deleted when that fails.
+			$plain = @file_get_contents( $file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- local file in the plugin's own data folder.
+			$new   = self::backup_name( $stamp );
+			if ( is_string( $plain ) && self::write_backup( $dir . '/' . $new, $plain ) ) {
+				$keep[] = $new;
 			}
+			Fs::delete( $file );
 		}
 		// Names start with the UTC time (to the microsecond), so they sort oldest first.
 		sort( $keep );
