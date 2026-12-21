@@ -42,11 +42,8 @@ class Storage {
 	/** Deny files written by protect(). */
 	const DENY_FILES = array( '.htaccess', 'index.php', 'web.config' );
 
-	/**
-	 * Files of the guard spool that are never copied as they are: their lines
-	 * hold absolute paths, so they are moved line by line (migrate_spool()).
-	 */
-	const SPOOL_RUNTIME = array( 'spool/guard-uploads.jsonl', 'spool/guard-uploads.work.jsonl', 'spool/guard-uploads.work.pos', 'spool/guard-import.lock' );
+	/** Random part of the guard's spool, config and approved hashes file names (name_token()). */
+	const NAME_OPTION = 'wpcybersec_spool_token';
 
 	/**
 	 * Folder inside the uploads folder used when no configured folder is
@@ -82,8 +79,10 @@ class Storage {
 	 *   2. a fallback folder inside uploads that is already in use (it keeps
 	 *      being used until the data is moved, so held items stay reachable),
 	 *   3. the folder chosen by the one-click move (option, single sites only),
-	 *   4. wp-content/uploads/qartvelo-guard/<random> (default_dir()),
-	 *   5. a new fallback folder wp-content/uploads/qartvelo-guard-<random>.
+	 *   4. uploads/qartvelo-guard/<random> (default_dir()),
+	 *   5. a new fallback folder uploads/qartvelo-guard-<random>.
+	 * The folder of versions before 1.1.0 (legacy_dir()) is never used: its
+	 * content is moved here (adopt_legacy()).
 	 * When none is writable, status() says "unavailable" and this returns the
 	 * configured folder (ensure() then fails with an explanation).
 	 *
@@ -121,13 +120,12 @@ class Storage {
 				return untrailingslashit( wp_normalize_path( $moved ) );
 			}
 		}
-		// Installs from before 1.1.0 keep their folder until it is moved (Hardening::admin_upkeep()).
-		return $this->legacy_in_use() ? $this->legacy_dir() : '';
+		return '';
 	}
 
 	/**
-	 * The data folder of versions before 1.1.0 (wp-content/wpcybersec). Only
-	 * read, never created: new installs use default_dir().
+	 * The data folder of versions before 1.1.0 (wp-content/wpcybersec). Never
+	 * created and never written to: adopt_legacy() moves its content away.
 	 *
 	 * @return string
 	 */
@@ -136,7 +134,7 @@ class Storage {
 	}
 
 	/**
-	 * Whether this site still keeps its data in legacy_dir().
+	 * Whether data of a version before 1.1.0 is still in legacy_dir().
 	 *
 	 * @return bool
 	 */
@@ -145,10 +143,10 @@ class Storage {
 			return false;
 		}
 		$legacy = $this->legacy_dir();
-		if ( $legacy === $this->default_dir() || ! @is_dir( $legacy ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		if ( ! @is_dir( $legacy ) || @is_link( $legacy ) || $legacy === $this->data_dir() ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			return false;
 		}
-		foreach ( array( 'quarantine', 'guard', 'jobs', 'spool' ) as $sub ) {
+		foreach ( array( 'quarantine', 'guard', 'jobs', 'spool', 'snapshots', 'backups' ) as $sub ) {
 			if ( @is_dir( $legacy . '/' . $sub ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
 				return true;
 			}
@@ -772,7 +770,8 @@ class Storage {
 		if ( defined( 'WPCYBERSEC_DATA_DIR' ) && WPCYBERSEC_DATA_DIR ) {
 			return new \WP_Error( 'wpcybersec_storage_const', __( 'The data folder is set by WPCYBERSEC_DATA_DIR in wp-config.php. Change it there.', 'qartvelo-guard' ) );
 		}
-		if ( is_multisite() ) {
+		// The random folder inside the current one is found without a stored path, so that move works for a network too.
+		if ( is_multisite() && ! self::is_nest( $this->data_dir(), untrailingslashit( wp_normalize_path( (string) $target ) ) ) ) {
 			return new \WP_Error( 'wpcybersec_storage_multisite', __( 'On a multisite network all sites share one data folder, so it can only be moved with WPCYBERSEC_DATA_DIR in wp-config.php.', 'qartvelo-guard' ) );
 		}
 		$target = untrailingslashit( wp_normalize_path( (string) $target ) );
@@ -799,6 +798,126 @@ class Storage {
 			$this->release_move_lock();
 		}
 		return $result;
+	}
+
+	/**
+	 * Moves what a version before 1.1.0 left in wp-content/wpcybersec into the
+	 * data folder in use, on single sites and networks. That folder is already
+	 * the one everything is written to, so this is the last phase of a move:
+	 * copy what is missing, bring over the waiting spool lines, rewrite the
+	 * stored paths, then empty and remove the old folder. What cannot be
+	 * finished now is retried by resume_move().
+	 *
+	 * @param callable|null $after_switch See relocate().
+	 * @return true|\WP_Error
+	 */
+	public function adopt_legacy( $after_switch = null ) {
+		if ( ! $this->legacy_in_use() || $this->move_state() ) {
+			return true;
+		}
+		$ensured = $this->ensure();
+		if ( is_wp_error( $ensured ) ) {
+			return $ensured;
+		}
+		$locked = $this->acquire_move_lock();
+		if ( is_wp_error( $locked ) ) {
+			return $locked;
+		}
+		self::keep_running();
+		$old_umask = umask( 0077 );
+		try {
+			$source = $this->legacy_dir();
+			$target = $this->data_dir();
+			$this->save_move_state( $source, $target, 'switched' );
+			$result = is_callable( $after_switch ) ? call_user_func( $after_switch, $source, $target ) : true;
+			if ( ! is_wp_error( $result ) ) {
+				$result = $this->finish_move_locked();
+			}
+		} finally {
+			umask( $old_umask );
+			$this->release_move_lock();
+		}
+		return is_wp_error( $result ) ? $result : true;
+	}
+
+	/**
+	 * Quarantine folders held copies may be in: the current one and, while a
+	 * move is not finished, the one of the old folder (read and deleted there,
+	 * never written).
+	 *
+	 * @return string[]
+	 */
+	public function quarantine_dirs() {
+		$dirs  = array( $this->quarantine_dir() );
+		$state = $this->move_state();
+		if ( $state ) {
+			$dirs[] = $state['source'] . '/quarantine';
+		}
+		if ( $this->legacy_in_use() ) {
+			$dirs[] = $this->legacy_dir() . '/quarantine';
+		}
+		return array_values( array_unique( $dirs ) );
+	}
+
+	/**
+	 * Random part of the names of the guard's files, so none of them can be
+	 * guessed wherever the data folder is.
+	 *
+	 * @return string 20 characters.
+	 */
+	public static function name_token() {
+		$token = Network::get_option( self::NAME_OPTION, '' );
+		if ( ! is_string( $token ) || ! preg_match( '/^[a-z0-9]{20}$/', $token ) ) {
+			$token = strtolower( wp_generate_password( 20, false, false ) );
+			Network::update_option( self::NAME_OPTION, $token, true );
+		}
+		return $token;
+	}
+
+	/**
+	 * @return string File name of the guard spool.
+	 */
+	public static function spool_name() {
+		return 'guard-' . self::name_token() . '.jsonl';
+	}
+
+	/**
+	 * Files of the guard spool that are never copied as they are: their lines
+	 * hold absolute paths, so they are moved line by line (migrate_spool()).
+	 * "guard-uploads" is the fixed name of versions before 1.2.2.
+	 *
+	 * @param string $rel Path relative to the data folder.
+	 * @return bool
+	 */
+	private static function is_spool_file( $rel ) {
+		return 'spool/guard-import.lock' === $rel || (bool) preg_match( '#^spool/guard-[a-z0-9]+(?:\.jsonl|\.work\.jsonl|\.work\.pos)$#', $rel );
+	}
+
+	/**
+	 * Files that are written again in the new folder or were left half-written.
+	 *
+	 * @param string $rel Path relative to the data folder.
+	 * @return bool
+	 */
+	private static function is_disposable( $rel ) {
+		return in_array( $rel, array( 'guard/config.php', 'guard/allow.php' ), true ) || (bool) preg_match( '#^spool/guard-[a-z0-9]+\.work\.(?:jsonl|pos)\..+$#', $rel );
+	}
+
+	/**
+	 * Brings lines waiting under another spool name in the current folder (the
+	 * fixed name of versions before 1.2.2) into the current spool.
+	 *
+	 * @return true|\WP_Error
+	 */
+	public function adopt_spool() {
+		$dir   = $this->spool_dir();
+		$moved = $this->migrate_spool( $this->data_dir(), $this->data_dir() );
+		// The old file stays a day in case a request still had it open.
+		$old = $dir . '/guard-uploads.jsonl';
+		if ( true === $moved && @is_file( $old ) && 0 === (int) @filesize( $old ) && (int) @filemtime( $old ) < time() - DAY_IN_SECONDS ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			Fs::delete( $old );
+		}
+		return $moved;
 	}
 
 	/**
@@ -1200,16 +1319,20 @@ class Storage {
 	}
 
 	/**
-	 * While the guard bootstrap still loads <old folder>/guard/config.php,
-	 * that file gets the content of the current config, which names the new
+	 * While the guard bootstrap still names a config in <old folder>/guard,
+	 * that folder gets a copy of the current config, which names the new
 	 * folders, so the guard keeps working until the bootstrap is rewritten.
 	 *
 	 * @param string $source Old folder.
 	 * @param string $target New folder.
 	 */
 	private function keep_guard_config( $source, $target ) {
-		$current = $target . '/guard/config.php';
-		$copy    = $source . '/guard/config.php';
+		if ( $source === $this->legacy_dir() ) {
+			return; // Nothing is written to wp-content/wpcybersec.
+		}
+		$name    = basename( Guard_Config::file() );
+		$current = $target . '/guard/' . $name;
+		$copy    = $source . '/guard/' . $name;
 		if ( ! is_file( $current ) || false === strpos( (string) @file_get_contents( $current, false, null, 0, 65536 ), $target . '/' ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- local file; WP_Filesystem may ask for FTP credentials, which a scan or cron run cannot answer.
 			return; // Not written for the new folder yet (Guard_Manager::maintain() does that).
 		}
@@ -1313,7 +1436,7 @@ class Storage {
 			return false;
 		}
 		$code = (string) @file_get_contents( $bootstrap, false, null, 0, 65536 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- local file; WP_Filesystem may ask for FTP credentials, which a scan or cron run cannot answer.
-		return false !== strpos( $code, var_export( $dir . '/guard/config.php', true ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions
+		return false !== strpos( $code, substr( var_export( $dir . '/guard/config', true ), 0, -1 ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions -- config.php or config-<random>.json, without the closing quote.
 	}
 
 	/**
@@ -1518,7 +1641,7 @@ class Storage {
 					$stack[] = $child;
 					continue;
 				}
-				if ( self::MARKER_FILE === $child || in_array( $child, self::SPOOL_RUNTIME, true ) || 0 === strpos( $child, 'spool/guard-uploads.work.jsonl.' ) ) {
+				if ( self::MARKER_FILE === $child || self::is_spool_file( $child ) || self::is_disposable( $child ) ) {
 					continue;
 				}
 				$files[ $child ] = (int) @filesize( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
@@ -1550,35 +1673,50 @@ class Storage {
 		if ( ! is_dir( $dir ) ) {
 			return true;
 		}
-		$lines = array();
-		$work  = $dir . '/guard-uploads.work.jsonl';
-		if ( is_file( $work ) ) {
+		$names = @scandir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		$names = is_array( $names ) ? $names : array();
+		if ( $source === $target ) {
+			$names = array_diff( $names, array( self::spool_name(), 'guard-' . self::name_token() . '.work.jsonl' ) ); // In use.
+		}
+		$lines   = array();
+		$works   = array();
+		$handles = array();
+		foreach ( $names as $name ) {
+			$file = $dir . '/' . $name;
+			if ( ! preg_match( '/^(guard-[a-z0-9]+\.work)\.jsonl$/', $name, $m ) || ! is_file( $file ) || is_link( $file ) ) {
+				continue;
+			}
 			$offset = 0;
-			$pos    = json_decode( (string) @file_get_contents( $dir . '/guard-uploads.work.pos' ), true ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- local file; WP_Filesystem may ask for FTP credentials, which a scan or cron run cannot answer.
+			$pos    = json_decode( (string) @file_get_contents( $dir . '/' . $m[1] . '.pos' ), true ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- local file; WP_Filesystem may ask for FTP credentials, which a scan or cron run cannot answer.
 			if ( is_array( $pos ) && isset( $pos['offset'] ) ) {
 				$offset = max( 0, (int) $pos['offset'] );
 			}
-			$size = (int) @filesize( $work ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			if ( $offset < $size ) {
-				$rest  = @file_get_contents( $work, false, null, $offset ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- local file; WP_Filesystem may ask for FTP credentials, which a scan or cron run cannot answer.
+			if ( $offset < (int) @filesize( $file ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				$rest  = @file_get_contents( $file, false, null, $offset ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- local file; WP_Filesystem may ask for FTP credentials, which a scan or cron run cannot answer.
 				$lines = array_merge( $lines, preg_split( '/\r\n|\n|\r/', (string) $rest ) );
 			}
+			$works[] = $file;
+			$works[] = $dir . '/' . $m[1] . '.pos';
 		}
 
 		// Lock the old spool so a guard request still using it cannot add a line
 		// between reading and emptying it.
-		$spool  = $dir . '/guard-uploads.jsonl';
-		$handle = null;
-		if ( is_file( $spool ) ) {
-			$handle = @fopen( $spool, 'c+' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- native handle needed for flock() and streaming; WP_Filesystem has neither.
+		foreach ( $names as $name ) {
+			$file = $dir . '/' . $name;
+			if ( ! preg_match( '/^guard-[a-z0-9]+\.jsonl$/', $name ) || ! is_file( $file ) || is_link( $file ) ) {
+				continue;
+			}
+			$handle = @fopen( $file, 'c+' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- native handle needed for flock() and streaming; WP_Filesystem has neither.
 			if ( ! $handle || ! @flock( $handle, LOCK_EX ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- errors are handled through the return value.
 				if ( $handle ) {
-					@fclose( $handle ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- native handle needed for flock() and streaming; WP_Filesystem has neither.
+					$handles[] = $handle;
 				}
+				self::close_handles( $handles );
 				return new \WP_Error( 'wpcybersec_storage_spool', __( 'Could not lock the early guard spool in the old folder.', 'qartvelo-guard' ) );
 			}
 			rewind( $handle );
-			$lines = array_merge( $lines, preg_split( '/\r\n|\n|\r/', (string) stream_get_contents( $handle ) ) );
+			$lines     = array_merge( $lines, preg_split( '/\r\n|\n|\r/', (string) stream_get_contents( $handle ) ) );
+			$handles[] = $handle;
 		}
 
 		$out = '';
@@ -1592,7 +1730,7 @@ class Storage {
 		if ( '' !== $out ) {
 			$ok = false;
 			if ( is_dir( $target . '/spool' ) || wp_mkdir_p( $target . '/spool' ) ) {
-				$out_handle = @fopen( $target . '/spool/guard-uploads.jsonl', 'ab' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- native handle needed for flock() and streaming; WP_Filesystem has neither.
+				$out_handle = @fopen( $target . '/spool/' . self::spool_name(), 'ab' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- native handle needed for flock() and streaming; WP_Filesystem has neither.
 				if ( $out_handle ) {
 					if ( @flock( $out_handle, LOCK_EX ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- errors are handled through the return value.
 						$ok = strlen( $out ) === @fwrite( $out_handle, $out ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- native handle needed for flock() and streaming; WP_Filesystem has neither.
@@ -1604,18 +1742,28 @@ class Storage {
 			}
 		}
 		if ( $ok ) {
-			if ( $handle ) {
+			foreach ( $handles as $handle ) {
 				ftruncate( $handle, 0 );
 				fflush( $handle );
 			}
-			Fs::delete( $work );
-			Fs::delete( $dir . '/guard-uploads.work.pos' );
+			foreach ( $works as $file ) {
+				Fs::delete( $file );
+			}
 		}
-		if ( $handle ) {
+		self::close_handles( $handles );
+		return $ok ? true : new \WP_Error( 'wpcybersec_storage_spool', __( 'Could not move the early guard\'s waiting uploads to the new folder.', 'qartvelo-guard' ) );
+	}
+
+	/**
+	 * Unlocks and closes files.
+	 *
+	 * @param resource[] $handles Handles.
+	 */
+	private static function close_handles( array $handles ) {
+		foreach ( $handles as $handle ) {
 			@flock( $handle, LOCK_UN ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- errors are handled through the return value.
 			@fclose( $handle ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- native handle needed for flock() and streaming; WP_Filesystem has neither.
 		}
-		return $ok ? true : new \WP_Error( 'wpcybersec_storage_spool', __( 'Could not move the early guard\'s waiting uploads to the new folder.', 'qartvelo-guard' ) );
 	}
 
 	/**
@@ -1698,7 +1846,7 @@ class Storage {
 			if ( 'spool/guard-import.lock' === $child ) {
 				continue; // Held by this request; removed after unlocking.
 			}
-			if ( in_array( $child, self::SPOOL_RUNTIME, true ) ) {
+			if ( self::is_spool_file( $child ) ) {
 				clearstatcache( true, $path );
 				if ( 0 === (int) @filesize( $path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
 					Fs::delete( $path );
@@ -1707,7 +1855,7 @@ class Storage {
 				}
 				continue;
 			}
-			$ours = self::MARKER_FILE === $child || in_array( $entry, self::DENY_FILES, true ) || 0 === strpos( $child, 'spool/guard-uploads.work.jsonl.' );
+			$ours = self::MARKER_FILE === $child || in_array( $entry, self::DENY_FILES, true ) || self::is_disposable( $child );
 			if ( $ours || is_file( $dst . '/' . $entry ) ) {
 				if ( ! Fs::delete( $path ) ) {
 					++$left;
@@ -1720,6 +1868,17 @@ class Storage {
 	}
 
 	/**
+	 * Options table that holds the move lock: the main site's, so every site
+	 * of a network sees the same lock.
+	 *
+	 * @return string
+	 */
+	private static function lock_table() {
+		global $wpdb;
+		return is_multisite() ? $wpdb->get_blog_prefix( get_main_site_id() ) . 'options' : $wpdb->options;
+	}
+
+	/**
 	 * Takes the move lock (a row in the options table, created atomically).
 	 *
 	 * @return true|\WP_Error
@@ -1729,21 +1888,21 @@ class Storage {
 		$value = time() . ':' . wp_generate_password( 16, false );
 		for ( $try = 0; $try < 2; $try++ ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-			$added = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", self::MOVE_LOCK, $value ) );
+			$added = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO %i (option_name, option_value, autoload) VALUES (%s, %s, 'no')", self::lock_table(), self::MOVE_LOCK, $value ) );
 			if ( 1 === (int) $added ) {
 				$this->lock_value = $value;
 				$this->lock_beat  = time();
 				return true;
 			}
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-			$current = (string) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::MOVE_LOCK ) );
+			$current = (string) $wpdb->get_var( $wpdb->prepare( 'SELECT option_value FROM %i WHERE option_name = %s', self::lock_table(), self::MOVE_LOCK ) );
 			$since   = (int) strtok( $current, ':' );
 			if ( $since > time() - self::MOVE_LOCK_STALE ) {
 				break;
 			}
 			// Left behind by a request that died: take it over.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", self::MOVE_LOCK, $current ) );
+			$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE option_name = %s AND option_value = %s', self::lock_table(), self::MOVE_LOCK, $current ) );
 		}
 		return new \WP_Error( 'wpcybersec_storage_busy', __( 'The data folder is being moved right now. Try again in a few minutes.', 'qartvelo-guard' ) );
 	}
@@ -1758,7 +1917,7 @@ class Storage {
 		}
 		$value = time() . ':' . substr( $this->lock_value, strpos( $this->lock_value, ':' ) + 1 );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s", $value, self::MOVE_LOCK, $this->lock_value ) );
+		$wpdb->query( $wpdb->prepare( 'UPDATE %i SET option_value = %s WHERE option_name = %s AND option_value = %s', self::lock_table(), $value, self::MOVE_LOCK, $this->lock_value ) );
 		$this->lock_value = $value;
 		$this->lock_beat  = time();
 	}
@@ -1772,7 +1931,7 @@ class Storage {
 			return;
 		}
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", self::MOVE_LOCK, $this->lock_value ) );
+		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE option_name = %s AND option_value = %s', self::lock_table(), self::MOVE_LOCK, $this->lock_value ) );
 		$this->lock_value = '';
 	}
 

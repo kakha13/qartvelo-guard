@@ -1013,26 +1013,17 @@ class Diff {
 	}
 
 	/**
-	 * Key of the value fingerprints. It comes from the keys in wp-config.php
-	 * (not from the database), so fingerprints kept next to a redacted copy
+	 * Key of the value fingerprints, from WordPress's own wp_hash(). It does
+	 * not come from the database, so fingerprints kept next to a redacted copy
 	 * cannot be used to test password guesses by someone who only has the
-	 * database.
+	 * database. WordPress's keys themselves are never read or stored.
 	 *
 	 * @return string
 	 */
 	private static function fingerprint_key() {
 		static $key = null;
 		if ( null === $key ) {
-			$parts = '';
-			foreach ( array( 'AUTH_KEY', 'SECURE_AUTH_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT' ) as $constant ) {
-				if ( defined( $constant ) ) {
-					$parts .= (string) constant( $constant ) . "\0";
-				}
-			}
-			if ( '' === $parts && function_exists( 'wp_salt' ) ) {
-				$parts = (string) wp_salt( 'secure_auth' );
-			}
-			$key = hash( 'sha256', 'wpcybersec-redaction|' . $parts );
+			$key = hash( 'sha256', wp_hash( 'wpcybersec-redaction', 'nonce' ) );
 		}
 		return $key;
 	}

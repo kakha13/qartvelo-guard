@@ -797,6 +797,11 @@ class Admin {
 		if ( ! self::can() ) {
 			return;
 		}
+		if ( \WPCyberSecurity\Installer::tables_failed() ) {
+			echo '<div class="notice notice-error wpcs-admin-notice"><p><strong>' . esc_html__( 'Qartvelo Guard could not create its database tables', 'qartvelo-guard' ) . '</strong><br>'
+				. esc_html__( 'Until they exist, scans and approvals do not work. Ask your host whether the database user of this site may create tables (CREATE and ALTER rights) and whether the database has free space. The plugin tries again every few minutes, and at once when you deactivate and activate it.', 'qartvelo-guard' )
+				. '</p></div>';
+		}
 		$this->print_storage_notice();
 		if ( self::is_plugin_page() || is_network_admin() ) {
 			return;

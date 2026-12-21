@@ -8,7 +8,7 @@ WordPress security plugin: full-site malware scan, holds every new upload/instal
 - `scripts/build.sh --svn PATH` - sync trunk/tags/assets into a wp.org SVN checkout (prints svn commands, does not commit)
 - `php qartvelo-guard/bin/build-checksums.php` - regenerate `checksums.json`; run after ANY plugin file change, or the plugin flags its own edited files as tampered
 - `wp wpcybersec scan [--full|--baseline] [--database] [--url=URL]` - run a scan to completion from the CLI; `--url` is the network address on multisite. There is no standalone runner any more (bin/cron.php was removed in 1.2.0 for the WordPress.org review): real cron is WP-CLI or a request for wp-cron.php
-- `wp wpcybersec report --file=report.html` - the downloadable security report (also Reports > Download report)
+- `wp wpcybersec report > report.html` - the downloadable security report (printed only; there is no --file option) (also Reports > Download report)
 - Lint: `for f in $(find qartvelo-guard -name '*.php'); do php -l $f; done` and `node --check` on `assets/js/*.js`
 
 ## Code rules
@@ -19,18 +19,24 @@ WordPress security plugin: full-site malware scan, holds every new upload/instal
 - No em/en dashes anywhere (code, comments, UI strings); icons are Dashicons, no emojis
 - Never show secrets: diff/snippet output goes through `Diff::redact()` / `Diff::redact_snippet()`
 - Allowlist approvals are bound to executability: `is_allowed_hash( $sha, $executable )`
-- WordPress.org review rules (fourth review, 1.2.1), keep them or the plugin is rejected again:
+- WordPress.org review rules (fourth review 1.2.1, fifth review 1.2.2), keep them or the plugin is rejected again:
   - Escape late: helper HTML is printed as `echo wp_kses( $html, Admin\Kses::allowed() );` at the echo, never with a `phpcs:ignore` for EscapeOutput (only `guard/guard.php` has two). A new tag or attribute must be added to `Kses::allowed()` or it disappears silently
   - SQL: no variable inside a query string except core `$wpdb->` table properties; everything through `$wpdb->prepare()`, table and column names as `%i`
   - Paths: `ABSPATH` only in the direct access guards, in `Paths::wp_root()` and in core includes (`ABSPATH . 'wp-admin/includes/...'` or `'wp-includes/...'`). Never `WPINC`, `WP_CONTENT_DIR`, `WP_PLUGIN_DIR`, `WPMU_PLUGIN_DIR`, `WP_LANG_DIR` (all flagged in the fourth review): folders come from `Paths::content_dir()`, `plugins_dir()`, `mu_plugins_dir()`, `lang_dir()`, `includes_dir()` (WordPress's filesystem API and `wp_get_mu_plugins()`), `get_theme_root()`, `wp_upload_dir()`, the plugin itself from `WPCYBERSEC_DIR`
   - Core includes: `require_once ABSPATH . 'wp-admin/includes/x.php';` inside a `function_exists`/`class_exists` test, with the use on the next line; never load wp-load.php or wp-config.php
   - No `set_time_limit()`, `error_reporting()`, `ini_set()`; no literal `<style>` or `<script>` output (use the enqueue API); no file that bootstraps WordPress
-  - Never create or overwrite a file in wp-admin, wp-includes or the plugin's own folder (`Paths::in_core_dir()`; quarantine restore refuses those targets). Core repair is WordPress's `Core_Upgrader` only
-  - Files the plugin keeps (held copies, wp-config backups) are gzip-compressed in its uploads data folder (`Quarantine::hold()`, `.gz`; `Config_Editor` `.bak.gz`), never a plain copy of possibly executable content; read them only through `Quarantine` (`read_path()`, `to_temp()`, `read()`, `stream()`). Never write into the shared uploads folder itself (uploads/.htaccess is instructions only since 1.2.1) and never place a PHP test file there
+  - Never create or overwrite a file in wp-admin, wp-includes or the plugin's own folder. Core repair is WordPress's `Core_Upgrader` only
+  - Files the plugin keeps (held copies) are gzip-compressed in its uploads data folder (`Quarantine::hold()`, `.gz`), never a plain copy of possibly executable content; read them only through `Quarantine` (`read_path()`, `to_temp()`, `read()`, `stream()`). Never write into the shared uploads folder itself (uploads/.htaccess is instructions only since 1.2.1) and never place a PHP test file there
+  - Quarantine never writes a held file back into the site, whatever its type (reviewers: "security quarantine is not the backup-restore exception"). Approve only remembers the hash; the admin downloads the copy (`Quarantine::by_hand_note()`)
+  - Never write PHP as configuration: the guard's config and approved hashes are JSON (`Guard_Config::write_data()`), read with json_decode, never included
+  - Never read, store or copy WordPress's keys, salts or login cookies, their names included (`LOGGED_IN_COOKIE`, `AUTH_KEY`, ...), and never keep a copy of wp-config.php; use `wp_hash()`
+  - No download-and-run installer, also not in `cgav-script.txt` or instructions: packages from the system's package manager only, else a link to the project's page
+  - Nothing is written to wp-content/wpcybersec (pre-1.1.0); `Storage::adopt_legacy()` moves it away. Files in the data folder get random names (`Storage::name_token()`)
+  - `Installer::install()` stores the tables version only after checking that the tables exist
 
 ## Gotchas
 - Renamed from CyberGate Security (slug cybergate-security) to Qartvelo Guard (slug qartvelo-guard) in 1.1.0 for the WordPress.org review: "wp" is a restricted term in plugin names and slugs. Internal identifiers stay `wpcybersec`/`WPCYBERSEC_`/`WPCyberSecurity\` (options, tables, hooks, WP-CLI). Files written by older versions carry legacy markers that must stay recognised: `Guard_Manager::LEGACY_MARKER`, `Sysadmin_Tools::LEGACY_MARKER`, the wp-config "Added by CyberGate Security" comment, settings exports with `plugin: cybergate-security`
-- The data folder defaults to uploads/qartvelo-guard (`Storage::default_dir()`); the pre-1.1.0 wp-content/wpcybersec is only read and moved once by `Hardening::move_legacy_data_dir()`
+- The data folder defaults to uploads/qartvelo-guard (`Storage::default_dir()`); the pre-1.1.0 wp-content/wpcybersec is only read and moved away by `Hardening::adopt_old_data()` (cron after an update, daily maintenance, plugin pages; networks too)
 - `class-signatures.php` contains malware patterns as data; it only passes scans because `checksums.json` matches it
 - Activation runs after `plugins_loaded`, so `Installer` must not rely on booted services
 - A whole-site scan without a baseline (`wpcybersec_baseline_at`) is converted to a baseline; never run an incremental scan on an empty manifest

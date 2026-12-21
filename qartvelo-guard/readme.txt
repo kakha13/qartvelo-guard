@@ -4,7 +4,7 @@ Tags: security, malware scanner, file integrity, upload, quarantine
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.2.1
+Stable tag: 1.2.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -81,11 +81,11 @@ Yes. Network activate it. It works once for the whole network from Network Admin
 
 = What happens when I deactivate or delete the plugin? =
 
-Deactivating stops the scans and switches the early guard off. Deleting the plugin keeps your data unless "Delete all plugin data when the plugin is deleted" is on in Settings; with it on, the plugin's tables, options and data folder are removed, and so are the lines it added to wp-config.php, .htaccess and .user.ini. Backups of wp-config.php are always removed.
+Deactivating stops the scans and switches the early guard off. Deleting the plugin keeps your data unless "Delete all plugin data when the plugin is deleted" is on in Settings; with it on, the plugin's tables, options and data folder are removed, and so are the lines it added to wp-config.php, .htaccess and .user.ini. Backups of wp-config.php that versions before 1.2.2 made are always removed.
 
 = Does it change wp-config.php or .htaccess? =
 
-Only when you press a fix or install button. Every change to wp-config.php is checked for errors first, and the plugin's own lines are marked so you can find them.
+Only when you press a fix or install button. Every change to wp-config.php is checked for errors first, no copy of the file is kept, and the plugin's own lines are marked so you can find them.
 
 = Does it send any data to the developer? =
 
@@ -93,7 +93,7 @@ Only if you opt in. The setup wizard (Alerts step) and Settings > General offer 
 
 = Where are held files kept? =
 
-In a private folder inside the uploads folder: wp-content/uploads/qartvelo-guard/ followed by a random 32 character folder name, so no file in it has a guessable address. Apache, LiteSpeed and IIS also refuse web access through the deny files the plugin writes; nginx ignores those files, so there the random folder name keeps the data private, both folders contain an index.php against folder listings, and Settings > Advanced shows an nginx rule plus a one-click move of the folder outside the web root. Held files inside are stored gzip-compressed under random or content-hash names, so they cannot run as code; Download on the Reports page gives you the original file. Sites upgraded from an older version (wp-content/wpcybersec before 1.1.0, or uploads/qartvelo-guard without the random name in 1.1.0) are moved to this layout the next time an administrator opens the plugin.
+In a private folder inside the uploads folder: wp-content/uploads/qartvelo-guard/ followed by a random 32 character folder name, so no file in it has a guessable address. Apache, LiteSpeed and IIS also refuse web access through the deny files the plugin writes; nginx ignores those files, so there the random folder name keeps the data private, both folders contain an index.php against folder listings, and Settings > Advanced shows an nginx rule plus a one-click move of the folder outside the web root. Held files inside are stored gzip-compressed under random or content-hash names, so they cannot run as code; Download on the Reports page gives you the original file. The data of older versions (wp-content/wpcybersec before 1.1.0, or uploads/qartvelo-guard without the random name in 1.1.0) is moved to this layout automatically after the update, and nothing is written to the old folder any more.
 
 == External services ==
 
@@ -109,7 +109,7 @@ The plugin connects to the services below. It sends no personal data, no site co
 
 Host names that are not connections: the database scan contains a list of well-known script and image hosts (for example www.googletagmanager.com, connect.facebook.net, js.stripe.com, www.gstatic.com, s.imgur.com). It only compares the addresses of scripts it finds in your database with this list, to tell common embeds from injected code. The plugin never connects to these hosts and never loads anything from them.
 
-The server script offered in Settings > Advanced (Antivirus engines and Developer instructions), cgav, is text for an administrator to read and run on the server. When it is run, it installs ClamAV from the operating system's package repositories and Linux Malware Detect from rfxn.com, and its test command fetches the harmless EICAR test file from secure.eicar.org. The same commands appear in the step by step instructions. The plugin never runs them and never installs software. It never creates or overwrites a file in wp-admin or wp-includes, and it never writes into its own plugin folder: a core reinstall you start is carried out by WordPress's own updater with the official package from WordPress.org. A file that an administrator, or the automatic quarantine, moves to quarantine is moved out of its place. It can be put back where it was, except into wp-admin, wp-includes and the plugin's own folder: an official WordPress file comes back with a core reinstall, a file of the plugin by installing the plugin again, any other file is downloaded from quarantine and put back by hand. The fix "Remove write access for other users" changes permissions only, never the content of a file.
+The server script offered in Settings > Advanced (Antivirus engines and Developer instructions), cgav, is text for an administrator to read and run on the server. When it is run, it installs ClamAV from the operating system's own package repositories, and its test command fetches the harmless EICAR test file from secure.eicar.org. It does not download or install Linux Malware Detect: the instructions link to that project's page, and the script only configures a copy the administrator installed. The same commands appear in the step by step instructions. The plugin never runs them and never installs software. It never creates or overwrites a file in wp-admin or wp-includes, and it never writes into its own plugin folder: a core reinstall you start is carried out by WordPress's own updater with the official package from WordPress.org. A file that an administrator, or the automatic quarantine, moves to quarantine is moved out of its place. The plugin never puts it back: an official WordPress, plugin or theme file comes back with a reinstall, any other file is downloaded from quarantine and put back by hand. The fix "Remove write access for other users" changes permissions only, never the content of a file.
 
 Data kept on your site: for every held file the plugin records the uploading user, their IP address and the time, so you can decide whether to allow it. This stays in your database and is removed with the plugin's data.
 
@@ -125,6 +125,15 @@ Data kept on your site: for every held file the plugin records the uploading use
 8. Recent changes: every recently modified code file and what explains the change.
 
 == Changelog ==
+
+= 1.2.2 =
+* Quarantine no longer writes files back into the site. "Restore" is removed. Allowing a held file (or marking it safe) remembers its fingerprint and keeps the held copy for download; put it back yourself and it is not reported again. Media uploads still go through the Media Library, plugins and themes through WordPress's installer.
+* No copies of wp-config.php are kept any more. Backups made by earlier versions, which contain the site's keys and salts, are deleted after the update.
+* The early guard's settings and list of approved files are stored as JSON data under random names, no longer as PHP files. The name of the login cookie is no longer stored.
+* The data folder of versions before 1.1.0 (wp-content/wpcybersec) is never written to any more, and its content is moved into the uploads folder automatically, now on multisite networks too.
+* The cgav server script no longer downloads and installs Linux Malware Detect. `cgav setup-maldet` configures a copy you installed yourself.
+* `wp wpcybersec report` prints the report; the --file option is removed. Redirect the output to a file instead.
+* When the database tables cannot be created, the plugin says so and tries again instead of assuming they exist.
 
 = 1.2.1 =
 * Held files are stored gzip-compressed in the plugin's data folder (uploads/qartvelo-guard), by the early guard too. Copies held by older versions are converted in the background after the update. Download, the file view and approving work as before.
@@ -214,6 +223,9 @@ Data kept on your site: for every held file the plugin records the uploading use
 * Optional, opt-in usage statistics for the developer, off by default.
 
 == Upgrade Notice ==
+
+= 1.2.2 =
+The plugin no longer puts quarantined files back: download the held copy and put it back yourself. Backups of wp-config.php made by earlier versions are deleted; copy them first if you want to keep them.
 
 = 1.2.1 =
 Held files and wp-config.php backups are now stored compressed. The plugin no longer writes to uploads/.htaccess: add the PHP blocking lines by hand from Settings > Advanced > Web server.

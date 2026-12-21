@@ -60,6 +60,8 @@ class Network {
 		'wpcybersec_storage_status',
 		'wpcybersec_legacy_move',
 		'wpcybersec_data_token',
+		'wpcybersec_spool_token',
+		'wpcybersec_db_failed',
 		'wpcybersec_activation_redirect',
 		'wpcybersec_counts',
 	);

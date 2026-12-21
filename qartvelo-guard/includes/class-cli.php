@@ -376,39 +376,23 @@ class Cli {
 	 * environment checks and recent activity. Secret values are hidden and
 	 * email addresses shortened, so it is safe to send to a developer.
 	 *
-	 * ## OPTIONS
-	 *
-	 * [--file=<path>]
-	 * : Write the report to this file. Without it, the HTML is printed (redirect it to a file).
+	 * The HTML is printed; redirect it to a file outside the public website folder.
 	 *
 	 * ## EXAMPLES
 	 *
-	 *     $ wp wpcybersec report --file=/tmp/security-report.html
-	 *     $ wp wpcybersec report > report.html
+	 *     $ wp wpcybersec report > ~/security-report.html
 	 *
 	 * @param array $args       Positional arguments.
 	 * @param array $assoc_args Associative arguments.
 	 */
 	public function report( $args, $assoc_args ) {
 		unset( $args );
+		if ( '' !== (string) $this->flag( $assoc_args, 'file', '' ) ) {
+			\WP_CLI::error( __( 'The --file option was removed: the plugin writes no report files. Redirect the output instead: wp wpcybersec report > report.html', 'qartvelo-guard' ) );
+		}
 		$html = ( new Site_Report() )->build();
-		$file = (string) $this->flag( $assoc_args, 'file', '' );
-		if ( '' === $file ) {
-			\WP_CLI::line( $html );
-			return;
-		}
-		if ( is_dir( $file ) ) {
-			$file = trailingslashit( $file ) . Site_Report::filename();
-		}
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- CLI output file chosen by the operator.
-		if ( false === @file_put_contents( $file, $html ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			/* translators: %s: file path */
-			\WP_CLI::error( sprintf( __( 'Could not write %s.', 'qartvelo-guard' ), $file ) );
-		}
-		@chmod( $file, 0600 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.file_system_operations_chmod
 		wpcybersec()->logger->log( 'report_downloaded', __( 'Created the security report with WP-CLI.', 'qartvelo-guard' ) );
-		/* translators: 1: file path, 2: size */
-		\WP_CLI::success( sprintf( __( 'Report written to %1$s (%2$s).', 'qartvelo-guard' ), $file, size_format( strlen( $html ), 1 ) ) );
+		\WP_CLI::line( $html );
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -685,11 +669,7 @@ class Cli {
 			}
 
 			if ( '' === $action ) {
-				if ( 'approve' === $verb && Decisions::held_from_core( $item ) ) {
-					// Held out of wp-admin or wp-includes: the plugin does not write there (same sentence as the Reports page).
-					/* translators: 1: item id, 2: why the file is not put back, 3: command */
-					\WP_CLI::warning( sprintf( __( 'Item #%1$d: %2$s To delete the held copy: %3$s', 'qartvelo-guard' ), $id, Quarantine::core_refusal()->get_error_message(), 'wp wpcybersec deny ' . $id . ' --delete' ) );
-				} elseif ( 'deny' === $verb && ! $delete && '' !== (string) $item['quarantine_path'] ) {
+				if ( 'deny' === $verb && ! $delete && '' !== (string) $item['quarantine_path'] ) {
 					/* translators: %d: item id */
 					\WP_CLI::warning( sprintf( __( 'Item #%d is already in quarantine. Use --delete to delete it permanently.', 'qartvelo-guard' ), $id ) );
 				} elseif ( 'deny' === $verb && Store::STATUS_PENDING === $item['status'] && in_array( $item['type'], array( Store::TYPE_FILE, Store::TYPE_THREAT ), true ) ) {
@@ -716,6 +696,9 @@ class Cli {
 			}
 			/* translators: 1: item id, 2: action, 3: path */
 			\WP_CLI::log( sprintf( __( 'Item #%1$d: %2$s done (%3$s).', 'qartvelo-guard' ), $id, $action, $item['path'] ) );
+			if ( in_array( $action, array( 'approve', 'ignore' ), true ) && Decisions::is_held_file( (array) $store->item_get( $id ) + $item ) && Decisions::held_away( $item ) ) {
+				\WP_CLI::log( Quarantine::by_hand_note() );
+			}
 		}
 
 		if ( $failed ) {

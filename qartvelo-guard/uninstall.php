@@ -131,8 +131,8 @@ if ( is_array( $wpcybersec_settings ) && ! empty( $wpcybersec_settings['share_st
 
 /*
  * "Delete all data": first undo what the plugin wrote into the site's own
- * files, while its classes can still be loaded (wp-config.php edits keep a
- * backup in the data folder, which is removed below).
+ * files, while its classes can still be loaded (the marked lines in
+ * wp-config.php, .user.ini and .htaccess).
  */
 if ( $wpcybersec_delete ) {
 	require_once plugin_dir_path( __FILE__ ) . 'qartvelo-guard.php';
@@ -224,7 +224,7 @@ if ( $wpcybersec_delete ) {
 }
 
 /*
- * Backups of wp-config.php hold the database password and the salts: remove
+ * Backups of wp-config.php made by versions before 1.2.2 hold the database password and the salts: remove
  * them even when the rest of the data is kept. Only the plugin's own backup
  * files and deny files are deleted, so a folder set by hand stays intact.
  */
@@ -246,7 +246,7 @@ if ( ! $wpcybersec_delete ) {
 	return;
 }
 
-$wpcybersec_hooks  = array( 'wpcybersec_scheduled_scan', 'wpcybersec_scan_tick', 'wpcybersec_digest', 'wpcybersec_maintenance', 'wpcybersec_guard_import', 'wpcybersec_notify_flush', 'wpcybersec_stats_heartbeat', 'wpcybersec_compress_quarantine' );
+$wpcybersec_hooks  = array( 'wpcybersec_scheduled_scan', 'wpcybersec_scan_tick', 'wpcybersec_digest', 'wpcybersec_maintenance', 'wpcybersec_guard_import', 'wpcybersec_notify_flush', 'wpcybersec_stats_heartbeat', 'wpcybersec_compress_quarantine', 'wpcybersec_adopt_old_data' );
 $wpcybersec_tables = array( 'items', 'manifest', 'allowlist', 'log' );
 
 /**

@@ -1,6 +1,6 @@
 <?php
 /**
- * Admin decisions on items: approve, deny, ignore, quarantine, restore, delete.
+ * Admin decisions on items: approve, deny, ignore, quarantine, delete.
  *
  * @package WPCyberSecurity
  */
@@ -23,7 +23,7 @@ defined( 'ABSPATH' ) || exit;
  */
 class Decisions {
 
-	const ACTIONS = array( 'approve', 'deny', 'ignore', 'quarantine', 'restore', 'delete' );
+	const ACTIONS = array( 'approve', 'deny', 'ignore', 'quarantine', 'delete' );
 
 	/**
 	 * Files in the WordPress folder that the site cannot start without. They
@@ -95,38 +95,20 @@ class Decisions {
 	}
 
 	/**
-	 * Whether a file item is about a place inside wp-admin, wp-includes or the
-	 * plugin's own folder (Paths::in_core_dir()).
-	 * The plugin never creates or overwrites a file there.
+	 * Whether an item is a file or threat whose only copy is the one in
+	 * quarantine. The plugin never puts it back: approving or marking it safe
+	 * then only remembers its hash, and the held copy stays downloadable
+	 * until it is deleted.
+	 *
+	 * Not the case once the very same file is in its place again (put back by
+	 * hand, or reinstalled): then approving also trusts that file and removes
+	 * the held copy.
 	 *
 	 * @param array $item Item row.
 	 * @return bool
 	 */
-	public static function in_core_dir( array $item ) {
-		if ( ! in_array( $item['type'], array( Store::TYPE_FILE, Store::TYPE_THREAT ), true ) || Db_Scanner::is_db_item( $item ) ) {
-			return false;
-		}
-		return Paths::in_core_dir( self::item_abs( $item ) );
-	}
-
-	/**
-	 * Whether an item is a held copy that cannot go back: the file was moved
-	 * to quarantine out of wp-admin or wp-includes, and the plugin never
-	 * creates or overwrites a file in those two folders (Quarantine::restore()
-	 * refuses it). The only thing left to decide here is deleting the held
-	 * copy; the Reports page says how the file itself comes back (a core
-	 * reinstall for an official file, by hand for any other).
-	 *
-	 * Not the case once the very same file is in its place again (WordPress
-	 * was reinstalled, or it was put back by hand): then approving or
-	 * restoring writes nothing, it only removes the held copy
-	 * (Quarantine::restore()), so the usual actions apply.
-	 *
-	 * @param array $item Item row.
-	 * @return bool
-	 */
-	public static function held_from_core( array $item ) {
-		if ( '' === (string) $item['quarantine_path'] || ! self::in_core_dir( $item ) ) {
+	public static function held_away( array $item ) {
+		if ( ! self::is_held_file( $item ) ) {
 			return false;
 		}
 		$abs = self::item_abs( $item );
@@ -137,6 +119,17 @@ class Decisions {
 			}
 		}
 		return true;
+	}
+
+	/**
+	 * Whether an item is a file or threat with a copy in quarantine (uploads
+	 * and installs have their own way back, see approve()).
+	 *
+	 * @param array $item Item row.
+	 * @return bool
+	 */
+	public static function is_held_file( array $item ) {
+		return '' !== (string) $item['quarantine_path'] && in_array( $item['type'], array( Store::TYPE_FILE, Store::TYPE_THREAT ), true ) && ! Db_Scanner::is_db_item( $item );
 	}
 
 	/**
@@ -185,21 +178,10 @@ class Decisions {
 	 */
 	public static function available( array $item ) {
 		$actions = self::available_raw( $item );
-		if ( $actions && self::held_from_core( $item ) ) {
-			// Held out of wp-admin or wp-includes: nothing is written back there, so the
-			// one decision left is deleting the held copy. That is allowed for a critical
-			// file too: delete() removes only the copy in quarantine, never a live file.
-			return array( 'delete' );
-		}
-		if ( $actions && self::is_critical( $item ) ) {
-			$held = '' !== (string) $item['quarantine_path'];
-			// Never move or delete a file the site needs to start. A held copy of a file
-			// from wp-admin or wp-includes whose place is filled again is not that file.
-			$never   = $held && self::in_core_dir( $item ) ? array( 'quarantine', 'deny' ) : array( 'quarantine', 'delete', 'deny' );
-			$actions = array_values( array_diff( $actions, $never ) );
-			if ( $held && ! in_array( 'restore', $actions, true ) && in_array( $item['status'], array( Store::STATUS_PENDING, Store::STATUS_QUARANTINED ), true ) ) {
-				$actions[] = 'restore'; // Already held (older rule or settings): it must be possible to put it back.
-			}
+		// Never move or delete a live file the site needs to start. Deleting a
+		// held copy touches no live file, so that stays possible.
+		if ( $actions && ! self::is_held_file( $item ) && self::is_critical( $item ) ) {
+			$actions = array_values( array_diff( $actions, array( 'quarantine', 'delete', 'deny' ) ) );
 		}
 		return $actions;
 	}
@@ -212,7 +194,7 @@ class Decisions {
 	 */
 	private static function available_raw( array $item ) {
 		$held = '' !== (string) $item['quarantine_path'];
-		// Not files: no quarantine, restore or delete, and nothing after the decision.
+		// Not files: no quarantine or delete, and nothing after the decision.
 		if ( Store::TYPE_USER === $item['type'] ) {
 			return Store::STATUS_PENDING === $item['status'] ? array( 'approve', 'deny' ) : array();
 		}
@@ -222,16 +204,19 @@ class Decisions {
 		switch ( $item['status'] ) {
 			case Store::STATUS_PENDING:
 				if ( Store::TYPE_THREAT === $item['type'] ) {
-					return $held ? array( 'ignore', 'restore', 'delete' ) : array( 'ignore', 'quarantine', 'delete' );
+					return $held ? array( 'ignore', 'delete' ) : array( 'ignore', 'quarantine', 'delete' );
 				}
 				if ( Store::TYPE_FILE === $item['type'] ) {
 					return $held ? array( 'approve', 'delete' ) : array( 'approve', 'quarantine', 'delete' );
 				}
 				return array( 'approve', 'deny' );
 			case Store::STATUS_QUARANTINED:
-				return array( 'approve', 'restore', 'delete' );
+				return array( 'approve', 'delete' );
 			case Store::STATUS_RESTORED:
-				return array( 'approve', 'quarantine' );
+				return array( 'approve', 'quarantine' ); // Put back by a version before 1.2.2.
+			case Store::STATUS_APPROVED:
+			case Store::STATUS_IGNORED:
+				return self::is_held_file( $item ) ? array( 'delete' ) : array(); // The held copy is kept for download.
 			default:
 				return array();
 		}
@@ -257,11 +242,7 @@ class Decisions {
 			if ( Store::STATUS_PENDING === $item['status'] && Store::TYPE_USER === $item['type'] ) {
 				return new \WP_Error( 'wpcybersec_action', __( 'For an administrator account, use Allow or Remove admin role.', 'qartvelo-guard' ) );
 			}
-			if ( in_array( $action, array( 'approve', 'ignore', 'restore' ), true ) && self::held_from_core( $item ) ) {
-				// Same sentence as Quarantine::restore(): nothing is written into wp-admin or wp-includes.
-				return Quarantine::core_refusal();
-			}
-			if ( in_array( $action, array( 'quarantine', 'delete', 'deny' ), true ) && self::is_critical( $item ) && ! self::held_from_core( $item ) ) {
+			if ( in_array( $action, array( 'quarantine', 'delete', 'deny' ), true ) && self::is_critical( $item ) && ! self::is_held_file( $item ) ) {
 				/* translators: %s: file path */
 				return new \WP_Error( 'wpcybersec_critical', sprintf( __( '%s is a critical file: it cannot be quarantined or deleted. If you did not make this change, reinstall WordPress core (for a core file) or restore it from a backup.', 'qartvelo-guard' ), (string) $item['path'] ) );
 			}
@@ -281,9 +262,6 @@ class Decisions {
 				break;
 			case 'quarantine':
 				$result = $this->quarantine( $item );
-				break;
-			case 'restore':
-				$result = $this->restore( $item );
 				break;
 			case 'delete':
 				$result = $this->delete( $item );
@@ -374,12 +352,14 @@ class Decisions {
 			return $this->finish( $item, Store::STATUS_APPROVED, 'install_approved', __( 'Approved install %s. It can now be installed and will not be held again.', 'qartvelo-guard' ), array( 'quarantine_path' => '' ) );
 		}
 
-		// File (or quarantined threat): put it back if held, then trust it.
-		if ( '' !== (string) $item['quarantine_path'] ) {
-			$restored = $plugin->quarantine->restore( $item );
-			if ( is_wp_error( $restored ) ) {
-				return $restored;
-			}
+		// File (or quarantined threat): trust it. A held copy is never written back.
+		if ( self::held_away( $item ) ) {
+			$this->trust_hash( $item );
+			/* translators: %s: file path or name of the item */
+			return $this->finish( $item, Store::STATUS_APPROVED, 'file_approved', __( 'Approved file %s. The held copy stays in quarantine for download; once you put the same file back by hand it is not reported again.', 'qartvelo-guard' ) );
+		}
+		if ( self::is_held_file( $item ) ) {
+			$plugin->quarantine->purge( $item ); // The same file is in its place again.
 		}
 		$this->trust( $item );
 		/* translators: %s: file path or name of the item */
@@ -433,11 +413,13 @@ class Decisions {
 			/* translators: %s: where the code was found, for example an option or post */
 			return $this->finish( $item, Store::STATUS_IGNORED, 'db_threat_ignored', __( 'Marked %s as safe. The same content there will not be reported again.', 'qartvelo-guard' ) );
 		}
-		if ( '' !== (string) $item['quarantine_path'] ) {
-			$restored = wpcybersec()->quarantine->restore( $item );
-			if ( is_wp_error( $restored ) ) {
-				return $restored;
-			}
+		if ( self::held_away( $item ) ) {
+			$this->trust_hash( $item );
+			/* translators: %s: file path or name of the item */
+			return $this->finish( $item, Store::STATUS_IGNORED, 'threat_ignored', __( 'Marked %s as safe. The held copy stays in quarantine for download; once you put the same file back by hand it is not flagged again.', 'qartvelo-guard' ) );
+		}
+		if ( self::is_held_file( $item ) ) {
+			wpcybersec()->quarantine->purge( $item ); // The same file is in its place again.
 		}
 		$this->trust( $item );
 		/* translators: %s: file path or name of the item */
@@ -470,59 +452,6 @@ class Decisions {
 			array(
 				'quarantine_path' => $held['quarantine_path'],
 				'original_path'   => $abs,
-			)
-		);
-	}
-
-	/**
-	 * Puts a quarantined file back without trusting it.
-	 *
-	 * @param array $item Item.
-	 * @return true|\WP_Error
-	 */
-	private function restore( array $item ) {
-		$restored = wpcybersec()->quarantine->restore( $item );
-		if ( is_wp_error( $restored ) ) {
-			return $restored;
-		}
-		$this->remember_untrusted( $item );
-		/* translators: %s: file path or name of the item */
-		return $this->finish( $item, Store::STATUS_RESTORED, 'file_restored', __( 'Restored %s to its original location (not trusted yet).', 'qartvelo-guard' ), array( 'quarantine_path' => '' ) );
-	}
-
-	/**
-	 * Records a restored file in the manifest as known but not trusted, so the
-	 * next scan skips it while it stays unchanged instead of reporting (or, in
-	 * strict mode, quarantining) it as a brand new file next to this item.
-	 * The open item keeps the decision; any later change is reported again.
-	 *
-	 * @param array $item Item (original_path is where the file was put back).
-	 */
-	private function remember_untrusted( array $item ) {
-		$abs = wp_normalize_path( (string) ( $item['original_path'] ? $item['original_path'] : Paths::abs( $item['path'] ) ) );
-		clearstatcache( true, $abs );
-		if ( '' === $abs || ! @is_file( $abs ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			return;
-		}
-		$sha256 = (string) @hash_file( 'sha256', $abs ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-		if ( '' === $sha256 ) {
-			return;
-		}
-		$rel = Paths::rel( $abs );
-		$row = wpcybersec()->store->manifest_get( $rel );
-		if ( is_array( $row ) && Store::STATE_TRUSTED === (string) $row['state'] && hash_equals( (string) $row['sha256'], $sha256 ) ) {
-			return; // These exact bytes were already trusted at this path; do not downgrade them.
-		}
-		wpcybersec()->store->manifest_upsert_many(
-			array(
-				array(
-					'path'   => $rel,
-					'sha256' => $sha256,
-					'size'   => (int) @filesize( $abs ), // phpcs:ignore WordPress.PHP.NoSilencedErrors
-					'mtime'  => (int) @filemtime( $abs ), // phpcs:ignore WordPress.PHP.NoSilencedErrors
-					'state'  => Store::TYPE_THREAT === $item['type'] ? Store::STATE_THREAT : Store::STATE_PENDING,
-					'run_id' => 'restore',
-				),
 			)
 		);
 	}
@@ -563,12 +492,21 @@ class Decisions {
 	 */
 	private function trust( array $item ) {
 		$plugin = wpcybersec();
-		if ( $item['sha256'] ) {
-			$plugin->allowlist->allow_hash( $item['sha256'], basename( (string) $item['path'] ), sprintf( 'item #%d (%s)', $item['id'], $item['type'] ), Paths::is_executable( (string) $item['path'] ) );
-		}
+		$this->trust_hash( $item );
 		$abs = (string) ( $item['original_path'] ? $item['original_path'] : Paths::abs( $item['path'] ) );
 		if ( $abs && is_file( $abs ) ) {
 			$plugin->file_monitor->trust_file( $abs, $item['sha256'] );
+		}
+	}
+
+	/**
+	 * Allowlists the item's hash.
+	 *
+	 * @param array $item Item.
+	 */
+	private function trust_hash( array $item ) {
+		if ( $item['sha256'] ) {
+			wpcybersec()->allowlist->allow_hash( $item['sha256'], basename( (string) $item['path'] ), sprintf( 'item #%d (%s)', $item['id'], $item['type'] ), Paths::is_executable( (string) $item['path'] ) );
 		}
 	}
 

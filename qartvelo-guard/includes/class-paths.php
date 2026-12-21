@@ -52,9 +52,6 @@ class Paths {
 	/** @var string|null mu_plugins_dir() cache. */
 	private static $mu_dir = null;
 
-	/** @var string[]|null core_roots() cache: the WordPress folder as defined and resolved. */
-	private static $core_roots = null;
-
 	/** Option: files wp-config.php loaded the last time a request included it. */
 	const LOADED_OPTION = 'wpcybersec_config_includes';
 
@@ -172,99 +169,6 @@ class Paths {
 			self::$mu_dir = $files ? trailingslashit( wp_normalize_path( dirname( (string) reset( $files ) ) ) ) : '';
 		}
 		return self::$mu_dir;
-	}
-
-	/**
-	 * Whether a path is inside wp-admin, wp-includes or this plugin's own
-	 * folder. The plugin reads and checks those folders but never creates or
-	 * overwrites a file in them: WordPress's own updater is the only code that
-	 * writes there. What the plugin does do there is move a file out, into
-	 * quarantine (by hand on the Reports page, or the automatic quarantine);
-	 * Quarantine::restore() asks this method and refuses to put such a file
-	 * back.
-	 *
-	 * The WordPress folder is compared as defined and resolved (the document
-	 * root is often a symlink, and WP-CLI may be started with either form in
-	 * --path), and the path as given and resolved; for a file that is not there
-	 * (it was moved away) the nearest folder that exists is resolved.
-	 *
-	 * @param string $abs Absolute path.
-	 * @return bool
-	 */
-	public static function in_core_dir( $abs ) {
-		$abs = wp_normalize_path( (string) $abs );
-		if ( '' === $abs ) {
-			return false;
-		}
-		$forms = array( $abs );
-		$real  = self::resolve_missing( $abs );
-		if ( '' !== $real && $real !== $abs ) {
-			$forms[] = $real;
-		}
-		foreach ( self::core_roots() as $root ) {
-			foreach ( $forms as $form ) {
-				if ( 0 === stripos( $form, $root ) ) {
-					return true;
-				}
-			}
-		}
-		return false;
-	}
-
-	/**
-	 * The folders in_core_dir() answers for, each with a trailing slash:
-	 * wp-admin and wp-includes below the WordPress folder as defined and as
-	 * resolved (realpath; the same two forms as Core_Repair::roots()), and the
-	 * plugin's own folder in both forms. Kept for the request.
-	 *
-	 * @return string[]
-	 */
-	private static function core_roots() {
-		if ( null === self::$core_roots ) {
-			$bases = array( self::wp_root() );
-			$real  = @realpath( self::wp_root() ); // phpcs:ignore WordPress.PHP.NoSilencedErrors -- open_basedir may hide the resolved folder.
-			if ( $real ) {
-				$bases[] = trailingslashit( wp_normalize_path( $real ) );
-			}
-			$roots = array();
-			foreach ( $bases as $base ) {
-				$roots[] = $base . 'wp-admin/';
-				$roots[] = $base . 'wp-includes/';
-			}
-			$own     = trailingslashit( wp_normalize_path( WPCYBERSEC_DIR ) );
-			$roots[] = $own;
-			$real    = @realpath( $own ); // phpcs:ignore WordPress.PHP.NoSilencedErrors -- open_basedir may hide the resolved folder.
-			if ( $real ) {
-				$roots[] = trailingslashit( wp_normalize_path( $real ) );
-			}
-			self::$core_roots = array_values( array_unique( $roots ) );
-		}
-		return self::$core_roots;
-	}
-
-	/**
-	 * realpath() that also works for a path that does not exist: the nearest
-	 * folder that exists is resolved and the rest of the path is appended.
-	 *
-	 * @param string $abs Absolute path, forward slashes.
-	 * @return string Resolved path with forward slashes, '' when nothing of it can be resolved.
-	 */
-	private static function resolve_missing( $abs ) {
-		$tail = '';
-		$path = $abs;
-		for ( $i = 0; $i < 64; $i++ ) {
-			$real = @realpath( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors -- a missing path, or one outside open_basedir, is expected here.
-			if ( $real ) {
-				return untrailingslashit( wp_normalize_path( $real ) ) . $tail;
-			}
-			$parent = dirname( $path );
-			if ( $parent === $path || '' === $parent || '.' === $parent ) {
-				break;
-			}
-			$tail = '/' . basename( $path ) . $tail;
-			$path = $parent;
-		}
-		return '';
 	}
 
 	/**

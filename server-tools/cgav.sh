@@ -11,8 +11,8 @@
 #   add-all                 watch every WordPress site found on this server
 #   remove-site PATH        stop watching a site
 #   install-clamav          install ClamAV, download signatures, start the scanner service
-#   install-maldet          install Linux Malware Detect + inotify-tools, watch the sites in
-#                           real time, start on boot, report-only (Qartvelo Guard decides)
+#   setup-maldet            set up a Linux Malware Detect you installed yourself: watch the sites
+#                           in real time, start on boot, report-only (Qartvelo Guard decides)
 #   monitor start|stop|status|reload   control maldet's real-time monitor (reload = restart
 #                           with the current site list)
 #   test [PATH]             harmless EICAR test: both engines must report it
@@ -22,7 +22,8 @@
 #
 # ClamAV and maldet are installed once per server and shared by all its sites.
 # Every command is safe to run again: it checks what is already in place first.
-# Nothing here deletes or moves site files.
+# Nothing here deletes or moves site files, and nothing here downloads or runs an installer:
+# packages come from the system's own package manager only.
 
 set -u
 
@@ -32,6 +33,7 @@ CONF=/etc/cgav.conf
 SITE="${SITE:-}"
 SITES_FILE=/etc/cgav.sites
 MALDET=/usr/local/maldetect
+MALDET_PAGE=https://www.rfxn.com/projects/linux-malware-detect/
 MON_PATHS="$MALDET/monitor_paths"
 # cPanel keeps its ClamAV build outside PATH.
 [ -d /usr/local/cpanel/3rdparty/bin ] && PATH="$PATH:/usr/local/cpanel/3rdparty/bin"
@@ -187,11 +189,11 @@ cmd_status() {
     ok "installed: $("$MALDET/maldet" --help 2>/dev/null | sed -n 's/^Linux Malware Detect \(v[0-9.]*\).*/\1/p' | head -1), signatures $(cat "$MALDET/sigs/maldet.sigs.ver" 2>/dev/null || echo unknown)"
     Q="$(sed -n 's/^quarantine_hits="\([0-9]\)".*/\1/p' "$MALDET/conf.maldet" 2>/dev/null)"
     [ "$Q" = 0 ] && ok "report-only (quarantine_hits=0): Qartvelo Guard decides what to hold" || warn "quarantine_hits=$Q: maldet moves files itself"
-    if have inotifywait && have ed && have perl && have which; then ok "inotify-tools, ed, perl and which installed"; else no "inotify-tools, ed, perl or which missing: real-time monitor cannot run (cgav install-maldet)"; fi
+    if have inotifywait && have ed && have perl && have which; then ok "inotify-tools, ed, perl and which installed"; else no "inotify-tools, ed, perl or which missing: real-time monitor cannot run (cgav setup-maldet)"; fi
     if [ -n "$(monitor_pids)" ]; then ok "real-time monitor RUNNING (pid $(monitor_pids | tr '\n' ' '))"; else no "real-time monitor not running (cgav monitor start)"; fi
-    if grep -q "^MONITOR_MODE=\"$MON_PATHS\"" "$MALDET_DEFAULTS" 2>/dev/null && systemctl is-enabled --quiet maldet 2>/dev/null; then ok "monitor starts on boot"; else warn "monitor does not start on boot (cgav install-maldet fixes it)"; fi
+    if grep -q "^MONITOR_MODE=\"$MON_PATHS\"" "$MALDET_DEFAULTS" 2>/dev/null && systemctl is-enabled --quiet maldet 2>/dev/null; then ok "monitor starts on boot"; else warn "monitor does not start on boot (cgav setup-maldet fixes it)"; fi
   else
-    no "not installed (cgav install-maldet)"
+    no "not installed (optional, see $MALDET_PAGE)"
   fi
   echo
 }
@@ -245,21 +247,17 @@ cmd_install_clamav() {
 }
 
 # ------------------------------------------------------------------ maldet
-cmd_install_maldet() {
+cmd_setup_maldet() {
   need_root; detect_os
+  [ -x "$MALDET/maldet" ] || die "maldet is not installed. This script does not download it: install it as described on $MALDET_PAGE and run cgav setup-maldet again."
   [ -n "$(sites_list)" ] || die "No site watched yet. Run: cgav sites   then   cgav add-site /path/to/wordpress (or cgav add-all)"
   head1 "Before"; cmd_status | sed -n '/== Linux Malware Detect ==/,$p'
-  head1 "Installing Linux Malware Detect"
+  head1 "Setting up Linux Malware Detect"
   # maldet needs perl; its real-time monitor needs inotifywait, ed and which (it looks ed up
   # with which). Minimal servers often lack them.
   if have inotifywait && have ed && have perl && have which; then ok "inotify-tools, ed, perl and which already installed"; else
     [ "$PKG" = apt ] || pkg_install epel-release
     pkg_install inotify-tools ed perl which && ok "inotify-tools, ed, perl and which installed"
-  fi
-  if [ -x "$MALDET/maldet" ]; then ok "maldet already installed"; else
-    T="$(mktemp -d)"
-    ( cd "$T" && curl -fsSLO https://www.rfxn.com/downloads/maldetect-current.tar.gz && tar xzf maldetect-current.tar.gz && cd maldetect-*/ && ./install.sh >/dev/null ) && ok "maldet installed" || die "maldet download or install failed"
-    rm -rf "$T"
   fi
   if "$MALDET/maldet" -u >/dev/null 2>&1 && [ -s "$MALDET/sigs/maldet.sigs.ver" ]; then ok "signatures updated"; else warn "signature update failed: see $MALDET/logs/event_log"; fi
 
@@ -297,7 +295,7 @@ cmd_monitor() {
   case "${1:-status}" in
     start)
       if [ -n "$(monitor_pids)" ]; then ok "monitor already running"; return 0; fi
-      { have inotifywait && have ed && have perl && have which; } || die "inotify-tools, ed, perl or which missing: run cgav install-maldet"
+      { have inotifywait && have ed && have perl && have which; } || die "inotify-tools, ed, perl or which missing: run cgav setup-maldet"
       if [ -d /run/systemd/system ] && systemctl is-enabled --quiet maldet 2>/dev/null; then
         systemctl start maldet 2>/dev/null; sleep 3
       fi
@@ -357,12 +355,11 @@ cmd_update() {
   need_root; detect_os
   if have freshclam; then systemctl stop "$FRESH_SVC" 2>/dev/null; freshclam --quiet && ok "ClamAV signatures updated"; systemctl start "$FRESH_SVC" 2>/dev/null; fi
   [ -x "$MALDET/maldet" ] && "$MALDET/maldet" -u >/dev/null 2>&1 && ok "maldet signatures updated"
-  [ -x "$MALDET/maldet" ] && "$MALDET/maldet" -d >/dev/null 2>&1 && ok "maldet itself up to date"
 }
 
 cmd_scan() {
   need_root
-  [ -x "$MALDET/maldet" ] || die "maldet not installed: cgav install-maldet"
+  [ -x "$MALDET/maldet" ] || die "maldet is not installed (optional, see $MALDET_PAGE)"
   local s
   if [ "${1:-}" = all ]; then
     while IFS= read -r s; do cmd_scan "$s"; done < <(sites_list)
@@ -406,7 +403,7 @@ cmd_add_site() {
     ok "watching $s"
     cmd_monitor reload
   else
-    ok "added $s (install maldet to watch it: cgav install-maldet)"
+    ok "added $s (with Linux Malware Detect installed, cgav setup-maldet watches it)"
   fi
 }
 
@@ -449,7 +446,7 @@ cmd_self_install() {
 case "${1:-help}" in
   status)          cmd_status ;;
   install-clamav)  cmd_install_clamav ;;
-  install-maldet)  cmd_install_maldet ;;
+  setup-maldet|install-maldet) cmd_setup_maldet ;;
   monitor)         cmd_monitor "${2:-status}" ;;
   test)            cmd_test "${2:-}" ;;
   update)          cmd_update ;;

@@ -2099,7 +2099,7 @@ class Scan_Job {
 
 	/**
 	 * Moves a file to quarantine and records a pending file item with the held
-	 * copy (the admin approves, which restores it, or deletes it).
+	 * copy (the admin approves its hash or deletes the copy; nothing is put back).
 	 *
 	 * @param string $abs      Path.
 	 * @param string $rel      Relative path.

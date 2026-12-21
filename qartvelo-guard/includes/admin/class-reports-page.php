@@ -11,6 +11,7 @@ use WPCyberSecurity\Core_Repair;
 use WPCyberSecurity\Db_Scanner;
 use WPCyberSecurity\Decisions;
 use WPCyberSecurity\Diff;
+use WPCyberSecurity\Quarantine;
 use WPCyberSecurity\Recent_Changes;
 use WPCyberSecurity\Store;
 use WPCyberSecurity\User_Watch;
@@ -349,9 +350,9 @@ class Reports_Page {
 		$labels = $this->action_labels();
 		$sets   = array(
 			'pending'    => array( 'approve', 'deny', 'quarantine', 'delete' ),
-			'threats'    => array( 'ignore', 'quarantine', 'restore', 'delete' ),
-			'quarantine' => array( 'approve', 'restore', 'deny', 'delete' ),
-			'history'    => array( 'approve', 'quarantine', 'restore', 'delete' ),
+			'threats'    => array( 'ignore', 'quarantine', 'delete' ),
+			'quarantine' => array( 'approve', 'deny', 'delete' ),
+			'history'    => array( 'approve', 'quarantine', 'delete' ),
 		);
 		$out = array();
 		foreach ( isset( $sets[ $this->tab ] ) ? $sets[ $this->tab ] : array() as $action ) {
@@ -370,7 +371,6 @@ class Reports_Page {
 			'approve'    => array( __( 'Allow', 'qartvelo-guard' ), 'yes', 'wpcs-btn-approve' ),
 			'ignore'     => array( __( 'Mark safe', 'qartvelo-guard' ), 'yes-alt', 'wpcs-btn-safe' ),
 			'quarantine' => array( __( 'Quarantine', 'qartvelo-guard' ), 'lock', '' ),
-			'restore'    => array( __( 'Restore', 'qartvelo-guard' ), 'undo', '' ),
 			'deny'       => array( __( 'Deny', 'qartvelo-guard' ), 'no-alt', '' ),
 			'delete'     => array( __( 'Delete', 'qartvelo-guard' ), 'trash', 'wpcs-btn-danger' ),
 		);
@@ -439,7 +439,7 @@ class Reports_Page {
 				break;
 			case 'threats':
 				echo '<div class="wpcs-notice wpcs-notice--warn"><span class="dashicons dashicons-warning" aria-hidden="true"></span><div><p>'
-					. esc_html__( 'Quarantine moves a file to a locked folder where it cannot run, and you can restore it later. Use "Mark safe" only for files you recognize: the exact file is then trusted and not flagged again.', 'qartvelo-guard' ) . ' '
+					. esc_html__( 'Quarantine moves a file to a locked folder where it cannot run; you can download it from there at any time. Use "Mark safe" only for files you recognize: the exact file is then trusted and not flagged again.', 'qartvelo-guard' ) . ' '
 					. esc_html__( 'Database findings (options, widgets, posts) are cleaned where they are stored, for example by editing the post; the report closes by itself after the next scan that no longer finds them.', 'qartvelo-guard' )
 					. '</p></div></div>';
 				break;
@@ -599,10 +599,7 @@ class Reports_Page {
 		if ( ! $available ) {
 			$classes[] = 'is-done';
 		}
-		// data-core: the file's place is wp-admin or wp-includes, so once it is in quarantine only
-		// its held copy can be deleted (admin.js mirrors Decisions::available() after a bulk action).
-		$core_dir = class_exists( '\WPCyberSecurity\Decisions' ) && Decisions::in_core_dir( $item );
-		echo '<tr class="' . esc_attr( implode( ' ', $classes ) ) . '" data-item-id="' . esc_attr( (string) $id ) . '" data-type="' . esc_attr( $type ) . '" data-held="' . ( $held ? '1' : '0' ) . '" data-core="' . ( $core_dir ? '1' : '0' ) . '" data-risk="' . esc_attr( (string) ( Admin::needs_risk_confirm( $item ) ? Admin::risk_level( $item ) : 0 ) ) . '">';
+		echo '<tr class="' . esc_attr( implode( ' ', $classes ) ) . '" data-item-id="' . esc_attr( (string) $id ) . '" data-type="' . esc_attr( $type ) . '" data-held="' . ( $held ? '1' : '0' ) . '" data-risk="' . esc_attr( (string) ( Admin::needs_risk_confirm( $item ) ? Admin::risk_level( $item ) : 0 ) ) . '">';
 
 		// Checkbox.
 		echo '<th scope="row" class="wpcs-cb-cell"><input type="checkbox" class="wpcs-cb-item" name="ids[]" value="' . esc_attr( (string) $id ) . '" form="' . esc_attr( self::FORM_ID ) . '"'
@@ -651,7 +648,8 @@ class Reports_Page {
 		if ( '' === (string) $item['quarantine_path'] ) {
 			return false;
 		}
-		if ( ! in_array( $item['status'], array( Store::STATUS_PENDING, Store::STATUS_QUARANTINED ), true ) ) {
+		// An approved file keeps its copy for download; approved uploads and installs do not.
+		if ( ! in_array( $item['status'], array( Store::STATUS_PENDING, Store::STATUS_QUARANTINED ), true ) && ! ( Decisions::is_held_file( $item ) && in_array( $item['status'], array( Store::STATUS_APPROVED, Store::STATUS_IGNORED ), true ) ) ) {
 			return false;
 		}
 		return (bool) Admin::call( 'quarantine', 'exists', array( $item ), false );
@@ -1256,23 +1254,18 @@ class Reports_Page {
 		} elseif ( Db_Scanner::is_db_item( $item ) ) {
 			$set = array( 'ignore' );
 		} elseif ( in_array( $type, array( Store::TYPE_UPLOAD, Store::TYPE_INSTALL ), true ) ) {
-			$set = array( 'approve', 'deny', 'restore', 'delete' );
+			$set = array( 'approve', 'deny', 'delete' );
 		} elseif ( Store::TYPE_THREAT === $type ) {
-			$set = array( 'approve', 'ignore', 'quarantine', 'restore', 'delete' );
+			$set = array( 'approve', 'ignore', 'quarantine', 'delete' );
 		} else {
-			$set = array( 'approve', 'quarantine', 'restore', 'delete' );
+			$set = array( 'approve', 'quarantine', 'delete' );
 		}
 		$critical = class_exists( '\WPCyberSecurity\Decisions' ) && Decisions::is_critical( $item );
-		// A file whose place is wp-admin or wp-includes, and whether its held copy cannot go
-		// back there (Decisions::held_from_core()): then only Delete, for the held copy.
-		$core_dir  = class_exists( '\WPCyberSecurity\Decisions' ) && Decisions::in_core_dir( $item );
-		$core_held = $core_dir && Decisions::held_from_core( $item ) && in_array( $item['status'], array( Store::STATUS_PENDING, Store::STATUS_QUARANTINED ), true );
-		if ( $core_held ) {
-			$set = array( 'delete' );
-		} elseif ( $critical ) {
-			// Never offered for these files, so the buttons are not rendered at all. A held
-			// copy from wp-admin or wp-includes may be deleted: the live file is not touched.
-			$set = array_values( array_diff( $set, $core_dir && '' !== (string) $item['quarantine_path'] ? array( 'quarantine' ) : array( 'quarantine', 'delete' ) ) );
+		$file     = ! $not_file && in_array( $type, array( Store::TYPE_FILE, Store::TYPE_THREAT ), true );
+		if ( $critical && ! ( $file && '' !== (string) $item['quarantine_path'] ) ) {
+			// Never offered for these files, so the buttons are not rendered at all. A
+			// held copy may be deleted: the live file is not touched.
+			$set = array_values( array_diff( $set, array( 'quarantine', 'delete' ) ) );
 		}
 		// A changed or infected WordPress core file: the plugin never writes a core
 		// file, so the main action is a link to the card where WordPress reinstalls its core.
@@ -1284,7 +1277,6 @@ class Reports_Page {
 				: __( 'Allow and remember this file permanently', 'qartvelo-guard' ),
 			'ignore'     => __( 'False positive: trust this exact file from now on', 'qartvelo-guard' ),
 			'quarantine' => __( 'Move the file to the locked quarantine folder where it cannot run', 'qartvelo-guard' ),
-			'restore'    => __( 'Put the file back where it was, without trusting it', 'qartvelo-guard' ),
 			'deny'       => __( 'Reject it and delete the held copy', 'qartvelo-guard' ),
 			'delete'     => __( 'Delete permanently', 'qartvelo-guard' ),
 		);
@@ -1354,19 +1346,13 @@ class Reports_Page {
 				. '><span class="dashicons dashicons-' . esc_attr( $label[1] ) . '" aria-hidden="true"></span>' . esc_html( $label[0] ) . '</button>';
 		}
 		$html .= '</div>';
-		if ( $core_dir ) {
-			// Shown while the held copy cannot go back; rendered hidden otherwise, so the
-			// scripts can show it right after the file was moved to quarantine.
-			$html .= '<p class="wpcs-critical-note' . ( $core_held ? '' : ' wpcs-hidden' ) . '" data-wpcs-core-note><span class="dashicons dashicons-info" aria-hidden="true"></span><span>'
-				. sprintf(
-					/* translators: %s: link "Reinstall WordPress core" */
-					esc_html__( 'Qartvelo Guard does not write into wp-admin, wp-includes or its own folder. An official WordPress file comes back with %s, a file of this plugin by installing the plugin again; any other file can be downloaded here and put back by hand.', 'qartvelo-guard' ),
-					'<a href="' . esc_url( $this->core_card_url() ) . '">' . esc_html__( 'Reinstall WordPress core', 'qartvelo-guard' ) . '</a>'
-				)
-				. '</span></p>';
+		if ( $file ) {
+			// Rendered hidden while nothing is held, so the scripts can show it right after
+			// the file was moved to quarantine.
+			$html .= '<p class="wpcs-critical-note' . ( $held ? '' : ' wpcs-hidden' ) . '" data-wpcs-held-note><span class="dashicons dashicons-info" aria-hidden="true"></span><span>' . esc_html( Quarantine::by_hand_note() ) . '</span></p>';
 		}
-		// Not for a copy held out of wp-admin or wp-includes: that file is in quarantine, whatever the note says.
-		if ( $critical && ! ( $core_dir && '' !== (string) $item['quarantine_path'] ) && in_array( $item['status'], array( Store::STATUS_PENDING, Store::STATUS_QUARANTINED, Store::STATUS_RESTORED ), true ) ) {
+		// Not for a held file: that one is in quarantine, whatever the note says.
+		if ( $critical && ! ( $file && '' !== (string) $item['quarantine_path'] ) && in_array( $item['status'], array( Store::STATUS_PENDING, Store::STATUS_QUARANTINED, Store::STATUS_RESTORED ), true ) ) {
 			$note  = $reinstall
 				? __( 'Critical file: it cannot be quarantined. If you did not make this change, reinstall WordPress core: that restores every core file from the official package.', 'qartvelo-guard' )
 				: __( 'Critical file: it cannot be quarantined, and a core reinstall does not restore it (wp-config.php, .htaccess and version.php are specific to this site). If you did not make this change, restore it from a backup; Changes shows what was edited.', 'qartvelo-guard' );
@@ -1732,7 +1718,7 @@ class Reports_Page {
 		$severity  = (int) $item['severity'];
 		$ts        = Admin::utc_ts( $item['created_at'] );
 
-		echo '<section class="wpcs-card wpcs-change-item wpcs-sev-' . esc_attr( (string) $severity ) . '" data-item-id="' . esc_attr( (string) $item['id'] ) . '" data-held="' . ( $held ? '1' : '0' ) . '" data-core="' . ( Decisions::in_core_dir( $item ) ? '1' : '0' ) . '">';
+		echo '<section class="wpcs-card wpcs-change-item wpcs-sev-' . esc_attr( (string) $severity ) . '" data-item-id="' . esc_attr( (string) $item['id'] ) . '" data-held="' . ( $held ? '1' : '0' ) . '">';
 		echo wp_kses( '<div class="wpcs-change-item__badges">' . $this->type_badge( (string) $item['type'], $item ), Kses::allowed() );
 		if ( Store::TYPE_THREAT === $item['type'] || $hits ) {
 			echo wp_kses( Admin::severity_badge( $severity ), Kses::allowed() );

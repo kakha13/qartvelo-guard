@@ -138,7 +138,8 @@ class Clamav_Guide {
 	}
 
 	/**
-	 * Linux Malware Detect install commands alone.
+	 * Linux Malware Detect steps alone. Its installer is never offered as a
+	 * command: the administrator follows the project's own instructions.
 	 *
 	 * @return array[]
 	 */
@@ -146,8 +147,11 @@ class Clamav_Guide {
 		$steps = self::maldet_steps();
 		return array(
 			array(
-				'text' => __( 'As root, download and install Linux Malware Detect from rfxn.com, then update its signatures. When ClamAV is installed, the installer links the signatures into ClamAV:', 'qartvelo-guard' ),
-				'code' => $steps[0]['code'],
+				'text' => $steps[0]['text'],
+			),
+			array(
+				'text' => __( 'When it is installed, update its signatures as root:', 'qartvelo-guard' ),
+				'code' => $steps[1]['code'],
 			),
 		);
 	}
@@ -169,15 +173,19 @@ class Clamav_Guide {
 	/**
 	 * Optional Linux Malware Detect steps for root servers, followed by the
 	 * EICAR test again (a broken signature file would stop clamd from loading).
-	 * The download is the official one from rfxn.com.
+	 * No download or install command: the project's own page has them.
 	 *
 	 * @return array[]
 	 */
 	private static function maldet_steps() {
 		return array(
 			array(
-				'text' => __( 'Optional: install Linux Malware Detect. It adds signatures made for website malware such as PHP web shells and injected scripts, and because ClamAV is installed, its installer links them into ClamAV\'s signature folders (each update checks them and reloads clamd), so clamdscan and this plugin use them automatically:', 'qartvelo-guard' ),
-				'code' => "cd /tmp\ncurl -sO https://www.rfxn.com/downloads/maldetect-current.tar.gz\ntar xzf maldetect-current.tar.gz\ncd maldetect-*\nsudo ./install.sh\nsudo maldet -u",
+				/* translators: %s: web address */
+				'text' => sprintf( __( 'Optional: Linux Malware Detect adds signatures made for website malware such as PHP web shells and injected scripts. Install it yourself as described on its project page, %s, and check the release you download as described there. With ClamAV on the server, its signatures are used by clamdscan and this plugin too.', 'qartvelo-guard' ), 'https://www.rfxn.com/projects/linux-malware-detect/' ),
+			),
+			array(
+				'text' => __( 'After installing Linux Malware Detect, update its signatures:', 'qartvelo-guard' ),
+				'code' => 'sudo maldet -u',
 			),
 			array_merge(
 				self::test_step( 'clamdscan --fdpass' ),

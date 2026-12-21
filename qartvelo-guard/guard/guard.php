@@ -29,11 +29,11 @@
  *     upload (no config, unreadable config) let the request continue untouched.
  *   - Cheap: requests without uploaded files return before any file is read.
  *
- * Config (WPCYBERSEC_GUARD_CONFIG, written by the plugin) returns:
+ * Config (WPCYBERSEC_GUARD_CONFIG, a JSON data file written by the plugin) holds:
  *   enabled, action (block|strip), quarantine_dir, spool_file, allow_file,
  *   exempt (list), max_bytes, max_spool_bytes, max_quarantine_files,
  *   max_quarantine_bytes, min_free_bytes, exec_extensions, exec_filenames,
- *   home_path, home_paths (multisite: URL path of every site), login_cookie,
+ *   home_path, home_paths (multisite: URL path of every site),
  *   message, message_refused, root (WordPress folder),
  *   front_root (folder of the front controller index.php when it is not root).
  *
@@ -60,8 +60,8 @@ if ( ! defined( 'ABSPATH' ) ) {
  * shown there). Turning it off there, or deactivating the plugin, switches it
  * off; uninstalling with "Delete all data" also removes the lines the plugin
  * wrote. A leftover bootstrap does nothing once this file or its config is gone.
- * It makes no network requests, and the only file it includes is its own
- * config, written by the plugin.
+ * It makes no network requests and includes no other file: its config and the
+ * list of approved hashes are JSON data files that are parsed, never run.
  *
  * This file runs before WordPress: there are no nonces, no logged-in user and
  * no sanitize or unslash functions yet (and WordPress has not added slashes to
@@ -185,15 +185,11 @@ if ( ! defined( 'WPCYBERSEC_GUARD_ACTIVE' ) ) {
 			 * @return array Empty when the guard is off or misconfigured.
 			 */
 			private static function config() {
-				$file = defined( 'WPCYBERSEC_GUARD_CONFIG' ) ? (string) WPCYBERSEC_GUARD_CONFIG : '';
+				$file = self::config_file( defined( 'WPCYBERSEC_GUARD_CONFIG' ) ? (string) WPCYBERSEC_GUARD_CONFIG : '' );
 				if ( '' === $file || ! @is_file( $file ) || ! @is_readable( $file ) ) {
 					return array();
 				}
-				// Drop a cached copy if the file changed, even with validate_timestamps=0.
-				if ( function_exists( 'opcache_invalidate' ) ) {
-					@opcache_invalidate( $file, false );
-				}
-				$config = @include $file;
+				$config = json_decode( (string) @file_get_contents( $file ), true );
 				if ( ! is_array( $config ) || empty( $config['enabled'] ) ) {
 					return array();
 				}
@@ -217,13 +213,35 @@ if ( ! defined( 'WPCYBERSEC_GUARD_ACTIVE' ) ) {
 					'exec_filenames'       => self::lower_list( isset( $config['exec_filenames'] ) ? $config['exec_filenames'] : null, array( '.htaccess', '.user.ini', 'php.ini', 'web.config' ) ),
 					'home_path'            => isset( $config['home_path'] ) ? rtrim( str_replace( '\\', '/', (string) $config['home_path'] ), '/' ) : '',
 					'home_paths'           => self::path_list( isset( $config['home_paths'] ) ? $config['home_paths'] : null ),
-					'login_cookie'         => isset( $config['login_cookie'] ) ? (string) $config['login_cookie'] : '',
 					'message'              => isset( $config['message'] ) && '' !== (string) $config['message'] ? (string) $config['message'] : $message,
 					'message_refused'      => isset( $config['message_refused'] ) && '' !== (string) $config['message_refused'] ? (string) $config['message_refused'] : 'This upload was refused because it could not be checked (Qartvelo Guard). Please contact the site administrator.',
 					'root'                 => isset( $config['root'] ) && '' !== (string) $config['root'] ? rtrim( str_replace( '\\', '/', (string) $config['root'] ), '/' ) . '/' : '',
 					// Front controller folder when WordPress lives in a sub folder (or Bedrock's web/).
 					'front_root'           => isset( $config['front_root'] ) && '' !== (string) $config['front_root'] ? rtrim( str_replace( '\\', '/', (string) $config['front_root'] ), '/' ) . '/' : '',
 				);
+			}
+
+			/**
+			 * The JSON config. A bootstrap written before 1.2.2 (or created by hand
+			 * from the text shown then) still names config.php: the data file
+			 * next to it is used, and the PHP file is never run.
+			 *
+			 * @param string $file Path named by the bootstrap.
+			 * @return string '' when there is no data file.
+			 */
+			private static function config_file( $file ) {
+				if ( '.php' !== strtolower( substr( $file, -4 ) ) ) {
+					return $file;
+				}
+				$found = '';
+				$dir   = dirname( $file );
+				$names = @scandir( $dir );
+				foreach ( is_array( $names ) ? $names : array() as $name ) {
+					if ( preg_match( '/^config-[a-z0-9]{20}\.json$/', $name ) && ( '' === $found || @filemtime( $dir . '/' . $name ) > @filemtime( $found ) ) ) {
+						$found = $dir . '/' . $name;
+					}
+				}
+				return $found;
 			}
 
 			/**
@@ -255,9 +273,7 @@ if ( ! defined( 'WPCYBERSEC_GUARD_ACTIVE' ) ) {
 			}
 
 			/**
-			 * Approved hashes. The file is parsed as text instead of included, so a
-			 * stale OPcache entry (validate_timestamps=0, or an approval made from
-			 * WP-CLI, whose cache is separate) can never hide a fresh approval.
+			 * Approved hashes, from the JSON file the plugin exports.
 			 *
 			 * @param array $config Config.
 			 * @return array sha256 => 1 (non-executable names only) | 2 (any name)
@@ -267,18 +283,11 @@ if ( ! defined( 'WPCYBERSEC_GUARD_ACTIVE' ) ) {
 				if ( '' === $file || ! @is_file( $file ) ) {
 					return array();
 				}
-				$raw = @file_get_contents( $file );
-				if ( ! is_string( $raw ) || '' === $raw ) {
-					return array();
-				}
-				$map = array();
-				if ( preg_match_all( '/[\'"]([a-fA-F0-9]{64})[\'"]\s*=>\s*([0-9]*)/', $raw, $matches, PREG_SET_ORDER ) ) {
-					foreach ( $matches as $match ) {
-						$hash  = strtolower( $match[1] );
-						$level = '2' === $match[2] ? 2 : 1;
-						if ( ! isset( $map[ $hash ] ) || $level > $map[ $hash ] ) {
-							$map[ $hash ] = $level;
-						}
+				$list = json_decode( (string) @file_get_contents( $file ), true );
+				$map  = array();
+				foreach ( is_array( $list ) ? $list : array() as $hash => $level ) {
+					if ( preg_match( '/^[a-f0-9]{64}$/', (string) $hash ) ) {
+						$map[ (string) $hash ] = 2 === (int) $level ? 2 : 1;
 					}
 				}
 				return $map;
@@ -436,22 +445,14 @@ if ( ! defined( 'WPCYBERSEC_GUARD_ACTIVE' ) ) {
 				if ( empty( $_COOKIE ) || ! is_array( $_COOKIE ) ) {
 					return false;
 				}
-				$now    = time();
-				$wanted = (string) $config['login_cookie']; // LOGGED_IN_COOKIE of this site, '' when unknown.
-				foreach ( $_COOKIE as $name => $value ) {
+				$now = time();
+				foreach ( $_COOKIE as $value ) {
 					if ( ! is_string( $value ) || '' === $value ) {
 						continue;
 					}
-					$name = (string) $name;
-					if ( '' !== $wanted ) {
-						$ours = $name === $wanted;
-					} else {
-						$ours = 0 === strpos( $name, 'wordpress_logged_in_' );
-					}
-					if ( ! $ours ) {
-						continue;
-					}
-					// user|expiry|session token|signature, as wp_generate_auth_cookie() writes it, and not expired.
+					// The shape of a WordPress login cookie, whatever its name: user|expiry|session
+					// token|signature, not expired. Only the shape is looked at here; WordPress
+					// checks the login itself later. Nothing of it is stored.
 					$parts = explode( '|', $value );
 					if ( 4 === count( $parts ) && '' !== $parts[0] && preg_match( '/^[0-9]{1,12}$/', $parts[1] ) && (int) $parts[1] > $now && preg_match( '/^[A-Za-z0-9]{20,}$/', $parts[2] ) && preg_match( '/^[0-9a-f]{32,64}$/', $parts[3] ) ) {
 						return true;

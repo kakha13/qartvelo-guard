@@ -103,14 +103,19 @@ Static helpers: `Paths` (core), `Fs` (core), `Guard_Config` (core), `Installer` 
   one wins: `WPCYBERSEC_DATA_DIR`, a fallback folder already in use (option
   `wpcybersec_data_fallback`; it keeps being used until its data is moved, so held items stay
   reachable), the folder of the one-click move (option `wpcybersec_data_dir`, single sites
-  only), the pre-1.1.0 `wp-content/wpcybersec` while it still exists (`legacy_dir()`, only read;
-  `Hardening::move_legacy_data_dir()` moves it away), else the default
+  only), else the default
   `<main site uploads>/qartvelo-guard/<random 32 chars>` (`default_dir()`, the folder name is kept
   in option `wpcybersec_data_token`), with a new fallback `<main site uploads>/qartvelo-guard-<random 16>`
   when the default cannot be used. A 1.1.0 install kept the data in `uploads/qartvelo-guard` itself
   (`flat_in_use()`); `Hardening::move_flat_data_dir()` moves it into the random folder once a day
   through `relocate( random_dir() )`, which renames the entries in place (`nest_locked()`, move
   state phase `nest`, the guard folder and spool follow through `finish_nest_locked()`).
+  The pre-1.1.0 `wp-content/wpcybersec` (`legacy_dir()`, `legacy_in_use()`) is never the data folder
+  and never written to: `adopt_legacy($after_switch)` moves its content into the folder in use, on
+  networks too (called by `Hardening::adopt_old_data()`: cron `wpcybersec_adopt_old_data` after an
+  update, daily maintenance, plugin pages). Until then `quarantine_dirs()` lets held copies be read
+  there. `name_token()` (option `wpcybersec_spool_token`) is the random part of the guard's file
+  names, `spool_name()` the spool; `adopt_spool()` brings over the lines of the old fixed name.
   `status()` / `available()`: `{ state ok|fallback|unavailable, dir, primary, source
   constant|moved|default|fallback, primary_ok }`. `check()` (activation, settings and plugin
   pages) re-resolves, stores option `wpcybersec_storage_status` and logs a change;
@@ -166,8 +171,8 @@ Static helpers: `Paths` (core), `Fs` (core), `Guard_Config` (core), `Installer` 
   editing!" under a `// Added by Qartvelo Guard on <date>.` line; refuses when the constant is
   defined in another file wp-config.php loads, never adds a duplicate), `remove_constant($name)`,
   `remove_marked_constant($name)` (only defines below that marker comment; uninstall),
-  `parses($code)`. Every write is parse-checked, atomic (`Fs::replace()`), backed up into the data
-  folder only when that folder cannot be downloaded, and trusted in the manifest.
+  `parses($code)`. Every write is parse-checked, atomic (`Fs::replace()`) and trusted in the
+  manifest. No copy of the file is kept; `delete_backups()` removes those of versions before 1.2.2.
 - `Store`: constants `TYPE_*` (upload, install, file, threat), `STATUS_*` (pending, approved,
   denied, ignored, quarantined, restored, deleted, resolved), `SEV_*` (0 info, 1 medium, 2 high,
   3 critical), `STATE_*` (trusted, pending, threat). Items: `item_insert`, `item_get`,
@@ -181,7 +186,7 @@ Static helpers: `Paths` (core), `Fs` (core), `Guard_Config` (core), `Installer` 
   `allow_install($type, $slug, $label, $note)`, static `install_key`, `remove($id)`, `get($id)`,
   `query($args)` (kind `hash` matches `hash` and `hash_exec`: the "File fingerprints" filter), `count()`, `hashes()`, `export_guard_file()`, `verify_integrity()` (true/false/null).
 - `Quarantine`: `hold($src, $move = true)` -> `{quarantine_path, sha256, size}`|WP_Error,
-  `restore($item)`, `to_temp($item)`, `read($item, $max)`, `sha256($item)`, `purge($item)`,
+  static `by_hand_note()`, `to_temp($item)`, `read($item, $max)`, `sha256($item)`, `purge($item)`,
   `exists($item)`, `stream($item)`. Held copies are gzip-compressed (`<data>/quarantine/Y/m/<random>.gz`,
   the early guard `<data>/quarantine/guard/Y/m/<sha256>[-x].gz`, 0600), checked against the SHA-256
   before the rename. Every reader goes through this class: static `read_path($path)` gives a
@@ -197,19 +202,16 @@ Static helpers: `Paths` (core), `Fs` (core), `Guard_Config` (core), `Installer` 
   never writes a core file: for a changed core file still in place (`needs_core_reinstall($item)`,
   from the read-only `official_source($item)`) Reports shows a "Reinstall WordPress core" link to
   the core card instead of a decision, and WP-CLI names `core-reinstall` (see Core reinstall).
-  Held out of wp-admin, wp-includes or the plugin's own folder (static `in_core_dir($item)`,
-  `held_from_core($item)`): any other file there can be moved to quarantine (by hand or by the
-  automatic quarantine), but the plugin never creates or overwrites a file in those folders, so `Quarantine::restore()`
-  refuses the way back (`wpcybersec_q_core`, `Quarantine::core_refusal()`) and `available()` is
-  exactly `delete` (the held copy only, also for a critical file; the live path is never touched).
-  `apply()` answers approve / ignore / restore with the same sentence, WP-CLI `approve` prints it,
-  Reports shows the note "does not write into wp-admin or wp-includes ..." with the Download link
-  (rows carry `data-core`, so admin.js offers only Delete after a bulk quarantine). Exception: once
-  the identical file is in its place again (core reinstall, or put back by hand) the usual actions
-  return, because restoring then only removes the held copy. `Paths::in_core_dir()` compares the
-  WordPress folder as defined and resolved, and the path as given and resolved.
+  Held files and threats (static `is_held_file($item)`): the plugin never writes them back.
+  `held_away($item)` is true while the same bytes are not in their place: `approve` / `ignore` then
+  only allowlist the hash and keep the held copy (`quarantine_path` stays, `available()` of the
+  approved item is `delete` for that copy, Reports keeps the Download link and shows
+  `Quarantine::by_hand_note()`). Once the identical file is back (by hand or reinstalled),
+  approving trusts it and removes the held copy. `delete` of a held item removes only the copy, so it
+  is allowed for a critical file too. Status `restored` only exists on items of versions before 1.2.2.
 - `Guard_Config` (static): `file()`, `allow_file()`, `read()`, `write($config)`,
-  `set_enabled($bool)`, `atomic_write($file, $content)`.
+  `write_data($file, $array)` (JSON), `set_enabled($bool)`, `atomic_write($file, $content)`,
+  `remove_legacy_files()` (config.php, allow.php of versions before 1.2.2).
 - `Ajax`: endpoints listed in `class-ajax.php` (scan_start/tick/status/cancel, item_action,
   bulk_action, counts, unlock, lock, diff_summary, clamav_enable). Nonce action `Ajax::NONCE` = `wpcybersec_ajax`.
 - `Admin\Assets`: `register()`, `enqueue()`. Handles `wpcybersec-base` (css) and
@@ -222,7 +224,9 @@ Static helpers: `Paths` (core), `Fs` (core), `Guard_Config` (core), `Installer` 
   `activate($network_wide)`, `install()` (on multisite first `Network::migrate_main_options()`,
   then tables and defaults, then a bounded `Network::migrate_sites()` pass), `maybe_upgrade()`
   (DB version `WPCYBERSEC_DB_VERSION`, 5 since network mode), `deactivate($network_wide)`
-  (`Network::clear_cron_everywhere()`, guard config disabled), `tables()`.
+  (`Network::clear_cron_everywhere()`, guard config disabled), `tables()`, `missing_tables()`.
+  `install()` stores the DB version only when every table exists; else it sets option
+  `wpcybersec_db_failed` (`tables_failed()`, admin notice) and `maybe_upgrade()` retries every 5 minutes.
 
 ### Item row shape
 
@@ -426,8 +430,8 @@ Files: `includes/class-recent-changes.php`, `Admin\Reports_Page::render_recent_t
 
 Files: `includes/class-site-report.php`, `assets/css/report.css`; admin-post `wpcybersec_report` (GET, nonce
 `wpcybersec_report`, `Admin::report_url()` / `Admin::report_button()` on the Reports and Dashboard
-headers) sends `<host>-security-report-<Y-m-d>.html` as an attachment; `wp wpcybersec report
-[--file=path]`.
+headers) sends `<host>-security-report-<Y-m-d>.html` as an attachment; `wp wpcybersec report`
+prints it (redirect it to a file).
 
 - One HTML document, one style block, no scripts or external assets. The PHP holds no style
   tag: `Site_Report::print_style()` reads `assets/css/report.css`, adds it with
@@ -672,8 +676,8 @@ Files: `includes/class-upload-gate.php`, `includes/class-install-gate.php`,
   the code is exactly `build_bootstrap()`'s template (rebuilt with those paths it must be the same
   text). `is_leftover_bootstrap($code)` additionally requires this plugin's `guard_file()`, no
   chained file other than the saved `wpcybersec_guard_chain`, and the current config file or a
-  `guard/config.php` inside a `wpcybersec*` data folder that is missing or holds only data
-  (static `config_is_data()`: tokens of `return array( ... );` with plain values). The marker
+  config (`config.php` or `config-<random>.json`) in the `guard` folder of a data folder of this
+  plugin; guard.php only parses JSON and never includes a config. The marker
   `WPCYBERSEC_GUARD_BOOTSTRAPPED` alone never counts. `refresh_leftover_bootstrap()` rewrites such
   a file for the current data folder: from `Installer::activate()` when the guard is not installed,
   and on admin pages for administrators.
@@ -822,7 +826,7 @@ Files: `includes/admin/class-wizard.php`, `includes/admin/class-settings-page.ph
   `site_slug()` names per-site server files (fapolicyd `35-wordpress-<slug>.rules` and
   `wordpress-<slug>.trust`, `inotify_script_path()` `/usr/local/bin/wpcybersec-watch-<slug>.sh`). `server-tools/cgav.sh` (also offered as a
   download, `includes/admin/cgav-script.txt`) installs and checks ClamAV and Linux Malware Detect
-  on the server (status, install-clamav, install-maldet, monitor, test, update, scan, logs; safe to
+  on the server (status, install-clamav from the system's packages, setup-maldet for a maldet the admin installed, monitor, test, update, scan, logs; safe to
   re-run, never deletes site files).
 - `Cli`: static `register()` -> `WP_CLI::add_command('wpcybersec', ...)` with `status`, `scan`,
   `pending`, `approve`, `deny`, `allowlist`, `guard`, `unlock`, `lock`, `report`,
@@ -872,14 +876,12 @@ Files: `includes/class-core-repair.php` (`Core_Repair`, service `core_repair`),
 `assets/js/core-repair.js` (enqueued on the Dashboard and Reports pages, strings in `wpcybersecCore`).
 
 Rule: the plugin never creates or overwrites a file in wp-admin or wp-includes, not a whole core and
-not a single file, and it never writes into its own plugin folder (`Paths::in_core_dir()` answers
-for all three). A clean core comes from WordPress's own updater
+not a single file, and it never writes into its own plugin folder. A clean core comes from WordPress's own updater
 (`Core_Upgrader`, the code behind Dashboard > Updates > "Re-install version X"), which the plugin only
 starts, or from the administrator following the steps by hand. What the plugin does do: a file that
 an administrator (or the automatic quarantine) moves to quarantine is moved out of its place, also
-out of wp-admin or wp-includes when it is not a critical file; it can be put back where it was
-(also a core file in the WordPress folder itself, such as xmlrpc.php), except into wp-admin,
-wp-includes and the plugin's own folder (`Quarantine::restore()`, `Decisions::held_from_core()`). The
+out of wp-admin or wp-includes when it is not a critical file, and the plugin never puts it back
+(`Decisions::held_away()`, `Quarantine::by_hand_note()`). The
 "Remove write access for other users" fix (`Hardening::fix_world_writable()`) changes permissions
 only. On a localized package (the full one) `update_core()` also copies the package's
 wp-content/languages over WordPress's own translation files; the texts say so
@@ -976,7 +978,7 @@ when `Scanner::package_locale()` is not en_US.
 - **Guard status.** `Guard_Manager::record_ping()` stores the last live test (`PING_OPTION`); `live_state()` uses it where the current request cannot tell (WP-CLI, cron, built-in server): "Active (confirmed by a live test N minutes ago)". Re-tested at most every 6 hours (`maybe_reping()`). Hardening fix `guard` installs, picks .user.ini or .htaccess, tests and rolls back; fix `guard_files` only writes the guard files. "Write .user.ini" is refused while the bootstrap file is missing (a prepend line to a missing file breaks every request).
 - **Cron advice.** One source: `Sysadmin_Tools::cron_jobs()` (with WP-CLI: hourly quick scan, nightly full scan, WordPress cron every 5 minutes, `--path --quiet` plus `--url` on multisite; without WP-CLI: a request for wp-cron.php every minute, which starts the scheduled scans; WP-CLI lines use the full path to wp when it is known). The Environment check, wizard Server step, Settings > Real cron, Hardening steps and Developer instructions all print it.
 - **Upload volume hint.** `Sysadmin_Tools::upload_activity()` (one grouped query, cached 1 h) counts the last 30 days of attachments and the share from non-administrators; above 15 a day the wizard recommends Balanced with `upload_mode = hold_risky`.
-- **Reports.** Items flagged high or critical show the safe action (Deny, Quarantine or Restore) as primary; Allow / Mark safe open `WPCyberSec.confirmDialog()` and the server refuses them without `risk_ok=1` (AJAX `item_action`, `bulk_action`; the no-JS form shows a confirmation page). All confirmations use `confirmDialog()` (native `confirm()` only where `<dialog>` is missing).
+- **Reports.** Items flagged high or critical show the safe action (Deny or Quarantine) as primary; Allow / Mark safe open `WPCyberSec.confirmDialog()` and the server refuses them without `risk_ok=1` (AJAX `item_action`, `bulk_action`; the no-JS form shows a confirmation page). All confirmations use `confirmDialog()` (native `confirm()` only where `<dialog>` is missing).
   - Image previews: admin-post `wpcybersec_preview` (capability + per-item nonce) streams a held jpeg/png/gif/webp only after `Upload_Gate::image_preview()` verified it (getimagesize and finfo agree, inside the quarantine folder, severity below high, never svg), with nosniff, inline, private cache and a sandbox CSP.
   - "Allow all clean images": AJAX `clean_images` (count) and `allow_clean` (batches of 5, each id re-checked with `Upload_Gate::is_clean_image()`, approved through `decisions->bulk( 'approve' )` so each is imported like a single Allow).
 - **Activity log.** Guard imports are logged with no user and the visitor IP, never as the administrator whose page load ran the import.
@@ -1013,7 +1015,7 @@ Alerts step and the "Usage statistics" card of Settings > General), endpoint and
 
 - Deactivation (`Installer::deactivate()`): plugin cron events cleared on every site of a network
   (`Network::clear_cron_everywhere()`, time-boxed), guard config disabled, redirect flag removed.
-- `uninstall.php` always removes the wp-config.php backups (they hold the database password).
+- `uninstall.php` always removes the wp-config.php backups of versions before 1.2.2 (they hold the database password).
   With "Delete all data on uninstall" (read from the network option on multisite, the main
   site's option before migration) it also: loads the plugin and removes only the define lines it
   marked (`Config_Editor::remove_marked_constant()` for `WPCYBERSEC_HMAC_KEY` and

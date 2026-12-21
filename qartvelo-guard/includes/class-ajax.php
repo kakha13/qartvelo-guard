@@ -196,6 +196,9 @@ class Ajax {
 		$item = wpcybersec()->store->item_get( $id );
 		// Extra instructions for the admin (for example "upload the plugin ZIP again"); empty when there are none.
 		$message = ( 'approve' === $action && $item && ! empty( $item['details']['approval_note'] ) ) ? (string) $item['details']['approval_note'] : '';
+		if ( '' === $message && $item && in_array( $action, array( 'approve', 'ignore' ), true ) && Decisions::is_held_file( $item ) ) {
+			$message = Quarantine::by_hand_note();
+		}
 		wp_send_json_success(
 			array(
 				'item'      => $item ? self::public_item( $item ) : $item,

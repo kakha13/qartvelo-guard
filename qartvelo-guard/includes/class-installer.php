@@ -16,6 +16,9 @@ defined( 'ABSPATH' ) || exit;
 class Installer {
 
 	const DB_OPTION       = 'wpcybersec_db_version';
+
+	/** Time of the last failed try to create the tables (state option). */
+	const DB_FAILED_OPTION = 'wpcybersec_db_failed';
 	const REDIRECT_OPTION = 'wpcybersec_activation_redirect';
 
 	/**
@@ -32,6 +35,7 @@ class Installer {
 		'wpcybersec_scan_tick',
 		'wpcybersec_digest',
 		'wpcybersec_maintenance',
+		Hardening::UPKEEP_HOOK,
 		'wpcybersec_guard_import',
 		'wpcybersec_notify_flush',
 		'wpcybersec_stats_heartbeat',
@@ -73,7 +77,11 @@ class Installer {
 	}
 
 	/**
-	 * Creates or updates tables, default settings and the data folder.
+	 * Creates or updates tables, default settings and the data folder. The
+	 * tables version is stored only once every table is really there, so a
+	 * failed creation is tried again (maybe_upgrade()).
+	 *
+	 * @return bool Whether the tables exist.
 	 */
 	public static function install() {
 		global $wpdb;
@@ -163,6 +171,7 @@ class Installer {
 			require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 		}
 		dbDelta( $sql );
+		$missing = self::missing_tables();
 
 		if ( false === Network::get_option( Settings::OPTION, false ) ) {
 			Network::add_option( Settings::OPTION, Settings::defaults(), '', true );
@@ -182,15 +191,49 @@ class Installer {
 		// Administrators present now are trusted; later ones wait for review.
 		User_Watch::seed();
 
+		self::autoload_state_options();
+		if ( $missing ) {
+			Network::update_option( self::DB_FAILED_OPTION, time(), true );
+			return false;
+		}
+		Network::delete_option( self::DB_FAILED_OPTION );
 		Network::update_option( self::DB_OPTION, WPCYBERSEC_DB_VERSION, true );
 		self::record_version( $existing );
-		self::autoload_state_options();
 
 		// Per-site tables and options of the other sites (bounded; the rest
 		// continues on later admin, cron and CLI requests, see Plugin::boot()).
 		if ( Network::migration_pending() && did_action( 'init' ) ) {
 			Network::migrate_sites();
 		}
+		return true;
+	}
+
+	/**
+	 * Tables of the plugin that do not exist (the database user may lack the
+	 * CREATE right, or the disk may be full).
+	 *
+	 * @return string[]
+	 */
+	public static function missing_tables() {
+		global $wpdb;
+		$missing = array();
+		foreach ( self::tables() as $table ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- looks for the plugin's own table after creating it.
+			$found = (string) $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
+			if ( 0 !== strcasecmp( $found, $table ) ) {
+				$missing[] = $table;
+			}
+		}
+		return $missing;
+	}
+
+	/**
+	 * Whether the last try to create the tables failed (one autoloaded option).
+	 *
+	 * @return bool
+	 */
+	public static function tables_failed() {
+		return (int) Network::get_option( self::DB_FAILED_OPTION, 0 ) > 0;
 	}
 
 	/**
@@ -199,7 +242,13 @@ class Installer {
 	public static function maybe_upgrade() {
 		$old = Network::get_option( self::DB_OPTION );
 		if ( $old !== WPCYBERSEC_DB_VERSION ) {
-			self::install();
+			// After a failed try: again every five minutes, not on every request.
+			if ( (int) Network::get_option( self::DB_FAILED_OPTION, 0 ) > time() - 5 * MINUTE_IN_SECONDS ) {
+				return;
+			}
+			if ( ! self::install() ) {
+				return;
+			}
 			if ( $old && version_compare( (string) $old, '3', '<' ) ) {
 				self::add_default_exclusion( 'error_log' );
 			}
@@ -229,6 +278,9 @@ class Installer {
 	 * Update from a version before 1.2.1: held copies were stored
 	 * uncompressed, so Quarantine::run_compress_legacy() is scheduled.
 	 *
+	 * Update from a version before 1.2.2: Hardening::adopt_old_data() is
+	 * scheduled (old data folder, spool name, wp-config.php backups).
+	 *
 	 * @param bool $existing False for a new install (no tables version was stored before).
 	 */
 	private static function record_version( $existing ) {
@@ -244,6 +296,9 @@ class Installer {
 		// Held copies of versions before 1.2.1 are uncompressed: convert them in the background.
 		if ( (bool) $existing && ( '' === $stored || version_compare( $stored, '1.2.1', '<' ) ) ) {
 			Network::schedule_single( time() + MINUTE_IN_SECONDS, Quarantine::CRON_HOOK );
+		}
+		if ( (bool) $existing && ( '' === $stored || version_compare( $stored, '1.2.2', '<' ) ) ) {
+			Network::schedule_single( time(), Hardening::UPKEEP_HOOK );
 		}
 		Network::update_option( self::VERSION_OPTION, WPCYBERSEC_VERSION, true );
 	}

@@ -989,7 +989,7 @@ class Settings_Page {
 		);
 		$this->field(
 			__( 'Critical malware', 'qartvelo-guard' ),
-			self::toggle_row( 'auto_quarantine', ! empty( $s['auto_quarantine'] ), __( 'Move files with critical malware to quarantine automatically', 'qartvelo-guard' ), __( 'Only for hits rated critical, such as known web shells. You can restore a file from the Reports page.', 'qartvelo-guard' ) )
+			self::toggle_row( 'auto_quarantine', ! empty( $s['auto_quarantine'] ), __( 'Move files with critical malware to quarantine automatically', 'qartvelo-guard' ), __( 'Only for hits rated critical, such as known web shells. You can download a held file from the Reports page; the plugin does not put it back.', 'qartvelo-guard' ) )
 		);
 		$this->card_close();
 

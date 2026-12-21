@@ -163,7 +163,6 @@
 		deny: 'denied',
 		ignore: 'ignored',
 		quarantine: 'quarantined',
-		restore: 'restored',
 		'delete': 'deleted'
 	};
 
@@ -177,24 +176,21 @@
 	};
 
 	/* Mirrors Decisions::available() for statuses reached through a decision.
-	   A file moved out of wp-admin or wp-includes (data-core="1") is not put back
-	   by the plugin: only its held copy can be deleted. */
+	   Allowing a held file leaves its copy in quarantine for download. */
 	function availableAfter(status, row) {
-		if (status === 'quarantined' && row && row.getAttribute('data-core') === '1') {
-			return [ 'delete' ];
-		}
 		if (status === 'quarantined') {
-			return [ 'approve', 'restore', 'delete' ];
+			return [ 'approve', 'delete' ];
 		}
-		if (status === 'restored') {
-			return [ 'approve', 'quarantine' ];
-		}
-		return [];
+		return heldAfter(status, row) ? [ 'delete' ] : [];
 	}
 
 	/* Whether a downloadable held copy remains after a decision. */
-	function heldAfter(action) {
-		return action === 'quarantine';
+	function heldAfter(status, row) {
+		if (status === 'quarantined') {
+			return true;
+		}
+		var type = row ? row.getAttribute('data-type') : '';
+		return (status === 'approved' || status === 'ignored') && (type === 'file' || type === 'threat') && row.getAttribute('data-held') === '1';
 	}
 
 	function applyRowState(row, status, available, held) {
@@ -223,7 +219,7 @@
 		if (download) {
 			download.classList.toggle('wpcs-hidden', !held);
 		}
-		showCoreNote(row, held);
+		showHeldNote(row, held);
 
 		var box = row.querySelector('.wpcs-cb-item');
 		if (box) {
@@ -232,9 +228,9 @@
 		}
 	}
 
-	/* The note of a file held out of wp-admin or wp-includes: shown while its copy is held. */
-	function showCoreNote(row, held) {
-		var note = row.querySelector('[data-wpcs-core-note]');
+	/* The note that a held file is not put back by the plugin: shown while its copy is held. */
+	function showHeldNote(row, held) {
+		var note = row.querySelector('[data-wpcs-held-note]');
 		if (note) {
 			note.classList.toggle('wpcs-hidden', !held);
 		}
@@ -286,14 +282,14 @@
 					window.location.reload();
 				}, 1200);
 			}
-			var held = !!item.quarantine_path && (item.status === 'pending' || item.status === 'quarantined');
+			var held = !!item.quarantine_path && item.status !== 'denied' && item.status !== 'deleted';
 			var available = res.available || [];
 			row.setAttribute('data-held', held ? '1' : '0');
 			var download = row.querySelector('.wpcs-download');
 			if (download) {
 				download.classList.toggle('wpcs-hidden', !held);
 			}
-			showCoreNote(row, held);
+			showHeldNote(row, held);
 			var box = row.querySelector('.wpcs-cb-item');
 			if (box) {
 				box.checked = false;
@@ -409,7 +405,7 @@
 						row.classList.remove('is-busy');
 						return;
 					}
-					var held = heldAfter(action);
+					var held = heldAfter(status, row);
 					applyRowState(row, status, availableAfter(status, row), held);
 				});
 				toArray(document.querySelectorAll('.wpcs-items')).forEach(syncSelectAll);

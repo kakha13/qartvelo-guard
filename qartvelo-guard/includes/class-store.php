@@ -40,7 +40,7 @@ class Store {
 	const STATUS_DENIED      = 'denied';      // Rejected; held copy removed.
 	const STATUS_IGNORED     = 'ignored';     // Threat marked safe (hash allowlisted).
 	const STATUS_QUARANTINED = 'quarantined'; // Moved to quarantine by a decision.
-	const STATUS_RESTORED    = 'restored';    // Put back without trusting.
+	const STATUS_RESTORED    = 'restored';    // Put back without trusting (versions before 1.2.2).
 	const STATUS_DELETED     = 'deleted';     // Permanently deleted.
 	const STATUS_RESOLVED    = 'resolved';    // File gone or fixed outside the plugin.
 

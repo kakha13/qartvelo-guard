@@ -28,15 +28,19 @@ class Hardening {
 
 	/**
 	 * Fix ids that "Fix all" may run, in the order they run (links are never
-	 * part of it). The data folder moves first, so a wp-config.php backup made
-	 * by a later fix lands outside the web root. The guard and the cron switch
+	 * part of it). The guard and the cron switch
 	 * are left out on purpose: they change how every request starts, so they
 	 * need their own click.
 	 */
 	const AUTO = array( 'data_dir', 'wp_config_perms', 'world_writable', 'file_edit', 'hmac_key' );
 
+	/** Cron event after an update: adopt_old_data(). */
+	const UPKEEP_HOOK = 'wpcybersec_adopt_old_data';
+
 	public function register() {
 		add_filter( 'wpcybersec_diagnostics', array( $this, 'enrich' ), 20 );
+		add_action( self::UPKEEP_HOOK, array( $this, 'adopt_old_data' ) );
+		add_action( 'wpcybersec_maintenance', array( $this, 'adopt_old_data' ), 5 );
 		add_action( 'wp_ajax_wpcybersec_fix', array( $this, 'ajax_fix' ) );
 		add_action( 'wp_ajax_wpcybersec_fix_all', array( $this, 'ajax_fix_all' ) );
 		// Loopback check used right after installing the early guard.
@@ -51,8 +55,7 @@ class Hardening {
 	}
 
 	/**
-	 * On the plugin's own admin pages: finishes an interrupted data folder move
-	 * and renames wp-config.php backups that still have guessable names.
+	 * On the plugin's own admin pages: finishes an interrupted data folder move.
 	 */
 	public function admin_upkeep() {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only decides whether to look.
@@ -60,45 +63,57 @@ class Hardening {
 		if ( 0 !== strpos( $page, 'wpcybersec' ) || wp_doing_ajax() || ! self::can() ) {
 			return;
 		}
+		$this->adopt_old_data();
+	}
+
+	/**
+	 * Brings the data of older versions into the current layout. Runs once in
+	 * the background after an update (UPKEEP_HOOK), with the daily maintenance
+	 * and on the plugin's admin pages; on a network from the main site or
+	 * Network Admin. Cheap when there is nothing to do.
+	 */
+	public function adopt_old_data() {
+		if ( ! Network::is_main() && ! is_network_admin() ) {
+			return;
+		}
 		$storage = wpcybersec()->storage;
-		if ( is_object( $storage ) && method_exists( $storage, 'resume_move' ) && Network::get_option( Storage::MOVE_OPTION ) ) {
+		Config_Editor::delete_backups();
+		if ( Network::get_option( Storage::MOVE_OPTION ) ) {
 			$storage->resume_move();
 		}
 		$this->move_legacy_data_dir();
 		$this->move_flat_data_dir();
-		Config_Editor::secure_backups();
+		$storage->adopt_spool();
 	}
 
 	/**
-	 * Before 1.1.0 the data folder defaulted to wp-content/wpcybersec. Moves it
-	 * once to the current default inside uploads (tried at most once a day, on
-	 * the plugin's own admin pages). Multisite networks and folders set with
-	 * WPCYBERSEC_DATA_DIR are left alone.
+	 * Before 1.1.0 the data folder was wp-content/wpcybersec. Nothing is
+	 * written there any more; what is left in it moves into the folder in use
+	 * (Storage::adopt_legacy()), on single sites and networks. A failed try is
+	 * repeated after an hour.
 	 */
 	private function move_legacy_data_dir() {
 		$storage = wpcybersec()->storage;
-		if ( is_multisite() || ! is_object( $storage ) || ! method_exists( $storage, 'legacy_in_use' ) || ! $storage->legacy_in_use() ) {
+		if ( Network::get_option( Storage::MOVE_OPTION ) || ! $storage->legacy_in_use() ) {
 			return;
 		}
-		if ( $storage->data_dir() !== $storage->legacy_dir() || Network::get_option( Storage::MOVE_OPTION ) ) {
+		if ( (int) Network::get_option( Storage::LEGACY_MOVE_OPTION, 0 ) > time() - HOUR_IN_SECONDS ) {
 			return;
-		}
-		$tried = (int) Network::get_option( Storage::LEGACY_MOVE_OPTION, 0 );
-		if ( $tried > time() - DAY_IN_SECONDS ) {
-			return;
-		}
-		if ( '' === $storage->default_dir() ) {
-			return; // WordPress reports no uploads folder.
 		}
 		Network::update_option( Storage::LEGACY_MOVE_OPTION, time(), true );
-		$moved = $this->move_data_dir( $storage->default_dir() );
-		if ( is_wp_error( $moved ) && wpcybersec()->logger ) {
-			// Tried again tomorrow; the activity log says why it did not happen today.
+		$gm       = wpcybersec()->guard_manager;
+		$guard_on = is_object( $gm ) && $gm->is_installed();
+		$moved    = $storage->adopt_legacy(
+			function ( $source, $target ) use ( $guard_on ) {
+				return $this->point_guard_to( $source, $target, $guard_on );
+			}
+		);
+		if ( is_wp_error( $moved ) ) {
 			wpcybersec()->logger->log(
 				'data_dir_move',
 				/* translators: 1: old folder, 2: error message */
 				sprintf( __( 'The old data folder %1$s could not be moved yet: %2$s', 'qartvelo-guard' ), $storage->legacy_dir(), $moved->get_error_message() ),
-				array( 'from' => $storage->legacy_dir(), 'to' => $storage->default_dir() )
+				array( 'from' => $storage->legacy_dir(), 'to' => $storage->data_dir() )
 			);
 		}
 	}
@@ -292,7 +307,7 @@ class Hardening {
 				return array(
 					'id'          => 'hmac_key',
 					'label'       => __( 'Add the key for me', 'qartvelo-guard' ),
-					'description' => __( 'Writes a new random key into wp-config.php. The file is checked for errors first; a backup is kept in the plugin\'s data folder when that folder cannot be downloaded from the web.', 'qartvelo-guard' ),
+					'description' => __( 'Writes a new random key into wp-config.php. The file is checked for errors first; if anything is wrong, it stays as it was.', 'qartvelo-guard' ),
 				);
 
 			case 'guard':
@@ -538,7 +553,7 @@ class Hardening {
 			$steps[] = array( 'text' => __( 'Easiest: use the button above. It copies everything, checks the copy, keeps the items held so far working and only then removes the old folder.', 'qartvelo-guard' ) );
 		}
 		/* translators: %s: folder path */
-		$steps[] = array( 'text' => sprintf( __( 'By hand, first open the Reports page and approve or delete everything that is held. The copies of items still held when you switch stay in the old folder (%s), and those items can then no longer be approved or restored.', 'qartvelo-guard' ), $current ) );
+		$steps[] = array( 'text' => sprintf( __( 'By hand, first open the Reports page and approve or delete everything that is held. The copies of items still held when you switch stay in the old folder (%s), and those items can then no longer be approved or downloaded.', 'qartvelo-guard' ), $current ) );
 		/* translators: %s: folder path */
 		$steps[] = array( 'text' => sprintf( __( 'Create a folder outside the public website folder, for example %s, and make it writable for the web server (permissions 750 or 770).', 'qartvelo-guard' ), $target ) );
 		if ( ! Storage::path_allowed( $target ) ) {
@@ -553,7 +568,7 @@ class Hardening {
 		);
 		$steps[] = array( 'text' => $above );
 		/* translators: %s: folder path */
-		$steps[] = array( 'text' => sprintf( __( 'Reload this page. The plugin creates its folders in the new place, and an installed early guard switches over on the next admin page load. Then delete the old folder %s; it also holds backups of wp-config.php.', 'qartvelo-guard' ), $current ) );
+		$steps[] = array( 'text' => sprintf( __( 'Reload this page. The plugin creates its folders in the new place, and an installed early guard switches over on the next admin page load. Then delete the old folder %s.', 'qartvelo-guard' ), $current ) );
 		return $steps;
 	}
 
@@ -810,29 +825,8 @@ class Hardening {
 			$gm->import_spool();
 		}
 
-		$after = static function ( $source, $new_dir ) use ( $plugin, $gm, $guard_on ) {
-			// The allowlist mirror and the guard config live in the data folder: rewrite them there.
-			if ( is_object( $plugin->allowlist ) ) {
-				$plugin->allowlist->export_guard_file();
-			}
-			if ( $guard_on ) {
-				$installed = $gm->install();
-				if ( is_wp_error( $installed ) ) {
-					return new \WP_Error(
-						'wpcybersec_fix',
-						sprintf(
-							/* translators: 1: folder path, 2: error message, 3: folder path */
-							__( 'The data folder was moved to %1$s, but the early guard could not be switched to it: %2$s The old folder %3$s is kept so the guard keeps working; it is removed once the guard file is updated (Settings > Advanced > Early guard shows its content).', 'qartvelo-guard' ),
-							$new_dir,
-							$installed->get_error_message(),
-							$source
-						)
-					);
-				}
-			} elseif ( is_object( $gm ) && method_exists( $gm, 'sync_config' ) && is_file( Guard_Config::file() ) ) {
-				$gm->sync_config(); // Switched off, but keep its paths current.
-			}
-			return true;
+		$after = function ( $source, $new_dir ) use ( $guard_on ) {
+			return $this->point_guard_to( $source, $new_dir, $guard_on );
 		};
 
 		$moved = $storage->relocate( $target, $after );
@@ -848,6 +842,42 @@ class Hardening {
 		}
 		/* translators: %s: folder path */
 		return sprintf( __( 'Moved to %s. Held items keep working.', 'qartvelo-guard' ), $target );
+	}
+
+	/**
+	 * After the data folder changed: writes the allowlist mirror and the guard
+	 * config in the new folder and points the early guard to them.
+	 *
+	 * @param string $source   Old folder.
+	 * @param string $new_dir  New folder.
+	 * @param bool   $guard_on Whether the guard is installed.
+	 * @return true|\WP_Error
+	 */
+	private function point_guard_to( $source, $new_dir, $guard_on ) {
+		$plugin = wpcybersec();
+		$gm     = $plugin->guard_manager;
+		// The allowlist mirror and the guard config live in the data folder: rewrite them there.
+		if ( is_object( $plugin->allowlist ) ) {
+			$plugin->allowlist->export_guard_file();
+		}
+		if ( $guard_on ) {
+			$installed = $gm->install();
+			if ( is_wp_error( $installed ) ) {
+				return new \WP_Error(
+					'wpcybersec_fix',
+					sprintf(
+						/* translators: 1: folder path, 2: error message, 3: folder path */
+						__( 'The data folder was moved to %1$s, but the early guard could not be switched to it: %2$s The old folder %3$s is kept so the guard keeps working; it is removed once the guard file is updated (Settings > Advanced > Early guard shows its content).', 'qartvelo-guard' ),
+						$new_dir,
+						$installed->get_error_message(),
+						$source
+					)
+				);
+			}
+		} elseif ( is_object( $gm ) && method_exists( $gm, 'sync_config' ) && is_file( Guard_Config::file() ) ) {
+			$gm->sync_config(); // Switched off, but keep its paths current.
+		}
+		return true;
 	}
 
 	/**

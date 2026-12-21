@@ -18,18 +18,14 @@ defined( 'ABSPATH' ) || exit;
  * that wp-config.php loads is never defined a second time,
  * it is written through a temp file + rename next to the real file (a
  * symlinked wp-config.php stays a symlink), and it keeps the original
- * permissions. A backup of the previous version is kept in the plugin's data
- * folder (never next to wp-config.php, where a .bak copy could be downloaded
- * as plain text), under a random name, and only when that folder cannot be
- * downloaded from the web. The newest few backups are kept.
+ * permissions. No copy of the file is kept anywhere: it holds the site's login
+ * keys, salts and database password. When any check fails, the file is left
+ * exactly as it was.
  */
 class Config_Editor {
 
 	/** Marker WordPress puts above wp-settings.php. New lines go above it. */
 	const STOP_MARKER = "/* That's all, stop editing!";
-
-	/** Backups kept in <data>/backups. */
-	const BACKUPS_KEEP = 5;
 
 	/**
 	 * Location of wp-config.php, using the same rule as wp-load.php.
@@ -177,7 +173,7 @@ class Config_Editor {
 			return new \WP_Error( 'wpcybersec_config_layout', __( 'wp-config.php has an unusual layout, so the line has to be added by hand.', 'qartvelo-guard' ) );
 		}
 
-		return self::write( $path, $code, (string) $new, $name );
+		return self::write( $path, (string) $new, $name );
 	}
 
 	/**
@@ -228,7 +224,7 @@ class Config_Editor {
 		if ( $new === $code ) {
 			return true;
 		}
-		return self::write( $path, $code, (string) $new, $name );
+		return self::write( $path, (string) $new, $name );
 	}
 
 	/**
@@ -283,7 +279,7 @@ class Config_Editor {
 		if ( $new === $code ) {
 			return false;
 		}
-		$written = self::write( $path, $code, (string) $new, $name );
+		$written = self::write( $path, (string) $new, $name );
 		return is_wp_error( $written ) ? $written : true;
 	}
 
@@ -426,20 +422,17 @@ class Config_Editor {
 	}
 
 	/**
-	 * Validates, backs up and atomically replaces wp-config.php.
+	 * Validates the new content and atomically replaces wp-config.php.
 	 *
 	 * @param string $path Target.
-	 * @param string $old  Current content (for the backup).
 	 * @param string $new  New content.
 	 * @param string $name Constant (for messages).
 	 * @return true|\WP_Error
 	 */
-	private static function write( $path, $old, $new, $name ) {
+	private static function write( $path, $new, $name ) {
 		if ( ! self::parses( $new ) ) {
 			return new \WP_Error( 'wpcybersec_config_parse', __( 'The change would break wp-config.php, so nothing was written.', 'qartvelo-guard' ) );
 		}
-
-		$backed_up = self::backup( $old );
 
 		// Write next to the real file: renaming over a symlink would turn it into
 		// a plain file and the shared original would never get the change.
@@ -472,168 +465,31 @@ class Config_Editor {
 			$plugin->file_monitor->trust_file( $path );
 		}
 		if ( $plugin->is_booted() && is_object( $plugin->logger ) ) {
-			if ( $backed_up ) {
-				/* translators: %s: constant name */
-				$message = sprintf( __( 'Updated %s in wp-config.php (a backup was saved first).', 'qartvelo-guard' ), $name );
-			} else {
-				/* translators: %s: constant name */
-				$message = sprintf( __( 'Updated %s in wp-config.php. No backup was kept because the plugin\'s data folder can be downloaded from the web.', 'qartvelo-guard' ), $name );
-			}
+			/* translators: %s: constant name */
+			$message = sprintf( __( 'Updated %s in wp-config.php.', 'qartvelo-guard' ), $name );
 			$plugin->logger->log( 'wp_config_changed', $message );
 		}
 		return true;
 	}
 
-	/* ------------------------------------------------------------------ */
-	/* Backups                                                             */
-	/* ------------------------------------------------------------------ */
-
 	/**
-	 * Saves $old as a backup when the backups folder cannot be downloaded.
-	 * Backups are gzip-compressed (wp-config-<time>-<random>.bak.gz), so the
-	 * data folder never holds a plain copy of PHP code. To use one, download
-	 * it and unpack it (gunzip), then put the content back by hand.
-	 *
-	 * @param string $old Previous content of wp-config.php.
-	 * @return bool Whether a backup was written.
+	 * Deletes the wp-config.php backups that versions before 1.2.2 kept in the
+	 * data folder: they held the site's login keys, salts and database password.
 	 */
-	private static function backup( $old ) {
+	public static function delete_backups() {
 		$storage = new Storage();
-		$dir     = $storage->path( 'backups' );
-		if ( ! self::backups_hidden( $storage ) ) {
-			// A copy there could be downloaded with the database password in it.
-			// The change itself is still protected by the parse check and the
-			// atomic replace; the old content only lives in memory.
-			self::secure_backups();
-			return false;
-		}
-		$storage->ensure();
-		$written   = false;
-		$old_umask = umask( 0077 );
-		try {
-			if ( is_dir( $dir ) || wp_mkdir_p( $dir ) ) {
-				$storage->protect( $dir );
-				$now   = microtime( true );
-				$micro = min( 999999, (int) floor( ( $now - floor( $now ) ) * 1000000 ) );
-				$file  = $dir . '/' . self::backup_name( gmdate( 'Ymd-His', (int) floor( $now ) ) . '-' . sprintf( '%06d', $micro ) );
-				$written = self::write_backup( $file, (string) $old );
-				if ( $written ) {
-					Fs::chmod( $file, 0600 );
-				} else {
-					Fs::delete( $file );
+		foreach ( array_unique( array( $storage->data_dir(), $storage->legacy_dir() ) ) as $data ) {
+			$dir = $data . '/backups';
+			if ( ! @is_dir( $dir ) || @is_link( $dir ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				continue;
+			}
+			$names = @scandir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			foreach ( is_array( $names ) ? $names : array() as $name ) {
+				if ( preg_match( '/^wp-config-[a-z0-9-]+(?:\.php)?\.bak(?:\.gz)?$/i', $name ) || in_array( $name, Storage::DENY_FILES, true ) ) {
+					Fs::delete( $dir . '/' . $name );
 				}
 			}
-		} finally {
-			umask( $old_umask );
-		}
-		self::secure_backups();
-		return $written;
-	}
-
-	/**
-	 * Whether files in the data folder cannot be downloaded: the folder is
-	 * outside the web root, or the live web test was refused by the server.
-	 *
-	 * @param Storage $storage Storage.
-	 * @return bool
-	 */
-	private static function backups_hidden( Storage $storage ) {
-		if ( ! $storage->is_in_webroot( $storage->data_dir() ) ) {
-			return true;
-		}
-		$tools = Sysadmin_Tools::service( 'sysadmin' );
-		$tools = $tools ? $tools : new Sysadmin_Tools();
-		if ( ! method_exists( $tools, 'probe_quarantine_web' ) ) {
-			return false;
-		}
-		try {
-			$probe = $tools->probe_quarantine_web( false ); // Cached for an hour.
-		} catch ( \Throwable $e ) {
-			return false;
-		}
-		return is_array( $probe ) && isset( $probe['result'] ) && in_array( $probe['result'], array( 'blocked', 'outside' ), true );
-	}
-
-	/**
-	 * Unguessable backup file name: a timestamp alone can be found by trying.
-	 *
-	 * @param string $stamp Ymd-His-microseconds (sorts oldest first).
-	 * @return string
-	 */
-	private static function backup_name( $stamp ) {
-		try {
-			$random = bin2hex( random_bytes( 16 ) );
-		} catch ( \Throwable $e ) {
-			$random = strtolower( wp_generate_password( 32, false ) );
-		}
-		return 'wp-config-' . $stamp . '-' . $random . '.bak.gz';
-	}
-
-	/**
-	 * Writes $content gzip-compressed to $file (mode 0600).
-	 *
-	 * @param string $file    Target.
-	 * @param string $content Plain content.
-	 * @return bool
-	 */
-	private static function write_backup( $file, $content ) {
-		$packed = function_exists( 'gzencode' ) ? gzencode( (string) $content, 6 ) : false;
-		if ( ! is_string( $packed ) ) {
-			return false; // Never a plain copy.
-		}
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.PHP.NoSilencedErrors -- compressed data into the plugin's own data folder; WP_Filesystem may ask for FTP credentials.
-		$ok = false !== @file_put_contents( $file, $packed, LOCK_EX );
-		if ( $ok ) {
-			Fs::chmod( $file, 0600 );
-		} else {
-			Fs::delete( $file );
-		}
-		return $ok;
-	}
-
-	/**
-	 * Compresses backups written before 1.2.1 (plain .bak, some with a
-	 * guessable timestamp-only name) into .bak.gz files with a random name,
-	 * and keeps only the newest BACKUPS_KEEP.
-	 */
-	public static function secure_backups() {
-		$dir = ( new Storage() )->path( 'backups' );
-		if ( ! @is_dir( $dir ) || @is_link( $dir ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			return;
-		}
-		$names = @scandir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-		if ( ! is_array( $names ) ) {
-			return;
-		}
-		$keep = array();
-		foreach ( $names as $name ) {
-			$file = $dir . '/' . $name;
-			if ( is_link( $file ) || ! is_file( $file ) ) {
-				continue;
-			}
-			$stamp = '';
-			if ( preg_match( '/^wp-config-(\d{8}-\d{6})\.php\.bak$/', $name, $m ) ) {
-				$stamp = $m[1] . '-000000';
-			} elseif ( preg_match( '/^wp-config-(\d{8}-\d{6}-\d{6})-[a-z0-9]{32}\.bak$/', $name, $m ) ) {
-				$stamp = $m[1];
-			} elseif ( preg_match( '/^wp-config-\d{8}-\d{6}-\d{6}-[a-z0-9]{32}\.bak\.gz$/', $name ) ) {
-				$keep[] = $name;
-				continue;
-			} else {
-				continue;
-			}
-			// A plain backup of an older version: compressed, or deleted when that fails.
-			$plain = @file_get_contents( $file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- local file in the plugin's own data folder.
-			$new   = self::backup_name( $stamp );
-			if ( is_string( $plain ) && self::write_backup( $dir . '/' . $new, $plain ) ) {
-				$keep[] = $new;
-			}
-			Fs::delete( $file );
-		}
-		// Names start with the UTC time (to the microsecond), so they sort oldest first.
-		sort( $keep );
-		foreach ( array_slice( $keep, 0, max( 0, count( $keep ) - self::BACKUPS_KEEP ) ) as $name ) {
-			Fs::delete( $dir . '/' . $name );
+			Fs::rmdir( $dir ); // Only when nothing else is in it.
 		}
 	}
 

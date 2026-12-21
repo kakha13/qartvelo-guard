@@ -2996,7 +2996,7 @@ class Sysadmin_Tools {
 			'cgav remove-site <path>'         => __( 'Stops watching one site.', 'qartvelo-guard' ),
 			'cgav add-all'                    => __( 'Adds every WordPress site found on this server.', 'qartvelo-guard' ),
 			'cgav install-clamav'             => __( 'Install ClamAV, download signatures, start the scanner service.', 'qartvelo-guard' ),
-			'cgav install-maldet'             => __( 'Install Linux Malware Detect and inotify-tools, watch this site in real time, start on boot, report-only.', 'qartvelo-guard' ),
+			'cgav setup-maldet'               => __( 'Set up a Linux Malware Detect you installed yourself: inotify-tools, watch this site in real time, start on boot, report-only.', 'qartvelo-guard' ),
 			'cgav monitor start|stop|status'  => __( 'Control the maldet real-time monitor.', 'qartvelo-guard' ),
 			'cgav test'                       => __( 'Harmless EICAR test file: both engines must report it.', 'qartvelo-guard' ),
 			'cgav update'                     => __( 'Update the ClamAV and maldet signatures.', 'qartvelo-guard' ),

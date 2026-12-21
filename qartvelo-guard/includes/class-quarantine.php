@@ -17,7 +17,7 @@ defined( 'ABSPATH' ) || exit;
  * (<data>/quarantine/guard/YYYY/MM/<sha256>.gz).
  *
  * Every read goes through this class (read_path(), to_temp(), read(),
- * stream(), restore(), sha256()), which decompresses on the fly. Copies kept
+ * stream(), sha256()), which decompresses on the fly. Copies kept
  * by versions before 1.2.1 (<random>.bin, uncompressed) are still read as
  * they are, and compress_legacy() converts them.
  */
@@ -204,72 +204,15 @@ class Quarantine {
 	}
 
 	/**
-	 * Moves an item's quarantined copy back to its original path.
+	 * What to do with a held file the administrator wants back. The plugin
+	 * never writes a held file into the site: quarantine only takes files
+	 * away. (An approved upload goes through the Media Library, an approved
+	 * plugin or theme through WordPress's own installer.)
 	 *
-	 * @param array $item Item row (needs quarantine_path and original_path).
-	 * @return true|\WP_Error
+	 * @return string
 	 */
-	public function restore( array $item ) {
-		$src = $this->safe_path( $item );
-		if ( is_wp_error( $src ) ) {
-			return $src;
-		}
-		$dest = wp_normalize_path( (string) $item['original_path'] );
-		if ( '' === $dest ) {
-			return new \WP_Error( 'wpcybersec_q_target', __( 'This item has no original location to restore to.', 'qartvelo-guard' ) );
-		}
-		// Same rule as Decisions::live_path(): only inside the scanned folders,
-		// never inside the data folder (the row is data, not a trusted path).
-		$scope = file_exists( $dest ) ? $dest : dirname( $dest );
-		if ( ! Paths::in_scope( $scope ) || Storage::is_within( $dest, wpcybersec()->storage->data_dir() ) ) {
-			return new \WP_Error( 'wpcybersec_q_target', __( 'Refusing to restore a file outside the scanned folders.', 'qartvelo-guard' ) );
-		}
-		// Nothing is written into wp-admin, wp-includes or the plugin's own
-		// folder: an official file comes back with a reinstall (of WordPress
-		// core, or of this plugin), any other file is put back by hand.
-		// When the same file is already there again, nothing is written: the
-		// held copy is removed below and the restore counts as done.
-		if ( Paths::in_core_dir( $dest ) && ! file_exists( $dest ) ) {
-			return self::core_refusal();
-		}
-		if ( file_exists( $dest ) ) {
-			if ( $item['sha256'] && hash_file( 'sha256', $dest ) === $item['sha256'] ) {
-				$this->purge( $item );
-				return true;
-			}
-			/* translators: %s: file path */
-			return new \WP_Error( 'wpcybersec_q_exists', sprintf( __( 'A different file already exists at %s. Move it away first.', 'qartvelo-guard' ), $dest ) );
-		}
-		if ( ! is_dir( dirname( $dest ) ) && ! wp_mkdir_p( dirname( $dest ) ) ) {
-			return new \WP_Error( 'wpcybersec_q_dir', __( 'Could not recreate the original folder.', 'qartvelo-guard' ) );
-		}
-		if ( self::is_compressed( $src ) ) {
-			// Decompressed into place, then the held copy is deleted. A copy that
-			// cannot be deleted stays behind, but the file is back where it belongs.
-			$ok = self::expand( $src, $dest );
-			if ( $ok ) {
-				Fs::delete( $src );
-			}
-		} else {
-			// A copy from before 1.2.1: rename, or copy and delete across disks.
-			$ok = @Fs::direct()->move( $src, $dest, false ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-		}
-		if ( ! $ok ) {
-			return new \WP_Error( 'wpcybersec_q_restore', __( 'Could not restore the file. Check file permissions.', 'qartvelo-guard' ) );
-		}
-		Fs::chmod( $dest, 0644 );
-		return true;
-	}
-
-	/**
-	 * Why a held file is not put back into wp-admin, wp-includes or the plugin's own folder, and what to
-	 * do instead. One sentence for restore() and for Decisions::apply(), which
-	 * refuses approve, mark safe and restore for such an item before it gets here.
-	 *
-	 * @return \WP_Error Code wpcybersec_q_core.
-	 */
-	public static function core_refusal() {
-		return new \WP_Error( 'wpcybersec_q_core', __( 'This file was in wp-admin, wp-includes or the Qartvelo Guard folder, and Qartvelo Guard does not write into those folders. A WordPress file comes back when you reinstall WordPress core, a file of this plugin when you install the plugin again. Any other file: download it from quarantine and put it back yourself.', 'qartvelo-guard' ) );
+	public static function by_hand_note() {
+		return __( 'Qartvelo Guard does not write held files back into the site. To use this file again, download the held copy and upload it to its place yourself. An official WordPress, plugin or theme file also comes back when you reinstall WordPress, the plugin or the theme.', 'qartvelo-guard' );
 	}
 
 	/**
@@ -464,9 +407,11 @@ class Quarantine {
 		if ( '' === $path || ! is_file( $path ) ) {
 			return new \WP_Error( 'wpcybersec_q_none', __( 'The quarantined copy no longer exists.', 'qartvelo-guard' ) );
 		}
-		if ( ! Storage::is_within( $path, wpcybersec()->storage->quarantine_dir() ) ) {
-			return new \WP_Error( 'wpcybersec_q_path', __( 'Refusing to touch a file outside the quarantine folder.', 'qartvelo-guard' ) );
+		foreach ( wpcybersec()->storage->quarantine_dirs() as $dir ) {
+			if ( Storage::is_within( $path, $dir ) ) {
+				return $path;
+			}
 		}
-		return $path;
+		return new \WP_Error( 'wpcybersec_q_path', __( 'Refusing to touch a file outside the quarantine folder.', 'qartvelo-guard' ) );
 	}
 }

@@ -17,11 +17,11 @@ defined( 'ABSPATH' ) || exit;
  *
  * Files:
  *   <WordPress>/wpcybersec-guard.php  bootstrap that auto_prepend_file points to
- *   <data>/guard/config.php           config (Guard_Config)
- *   <data>/guard/allow.php            approved hashes (Allowlist::export_guard_file)
+ *   <data>/guard/config-<random>.json  config (Guard_Config), data only
+ *   <data>/guard/allow-<random>.json   approved hashes (Allowlist::export_guard_file)
  *   <data>/quarantine/guard/YYYY/MM/  held copies (named by content)
- *   <data>/spool/guard-uploads.jsonl  one JSON line per held upload
- *   <data>/spool/guard-uploads.work.jsonl + .pos  lines taken out of the spool
+ *   <data>/spool/guard-<random>.jsonl  one JSON line per held upload
+ *   <data>/spool/guard-<random>.work.jsonl + .pos  lines taken out of the spool
  *                                     and the import position, so a request
  *                                     that dies while importing loses nothing
  */
@@ -96,7 +96,9 @@ class Guard_Manager {
 		// Re-enable (or keep disabled) the config, in admin and cron requests only.
 		// On init: the config holds translated messages, and WordPress 6.7+
 		// warns when translations load before init.
-		if ( is_admin() || wp_doing_cron() ) {
+		// Also when the config is missing: right after an update from a version
+		// before 1.2.2 (it was a PHP file), the first request of any kind writes it.
+		if ( is_admin() || wp_doing_cron() || ( $this->is_installed() && ! @is_file( Guard_Config::file() ) ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			add_action( 'init', array( $this, 'on_init' ), 20 );
 		}
 	}
@@ -183,7 +185,7 @@ class Guard_Manager {
 	}
 
 	/**
-	 * Allowlist changed: Allowlist already re-exported allow.php; make sure a
+	 * Allowlist changed: Allowlist already re-exported its file; make sure a
 	 * config exists for an installed guard.
 	 */
 	public function on_allowlist_changed() {
@@ -203,15 +205,19 @@ class Guard_Manager {
 			if ( $current && ! empty( $current['enabled'] ) ) {
 				Guard_Config::set_enabled( false );
 			}
+			$this->drop_legacy_config();
 			return;
 		}
 		$wanted = $this->config_array();
-		$keys   = array( 'enabled', 'action', 'quarantine_dir', 'spool_file', 'allow_file', 'exempt', 'max_bytes', 'max_spool_bytes', 'max_quarantine_files', 'max_quarantine_bytes', 'min_free_bytes', 'exec_extensions', 'exec_filenames', 'home_path', 'home_paths', 'login_cookie', 'root', 'front_root' );
+		$keys   = array( 'enabled', 'action', 'quarantine_dir', 'spool_file', 'allow_file', 'exempt', 'max_bytes', 'max_spool_bytes', 'max_quarantine_files', 'max_quarantine_bytes', 'min_free_bytes', 'exec_extensions', 'exec_filenames', 'home_path', 'home_paths', 'root', 'front_root' );
 		foreach ( $keys as $key ) {
 			if ( ! array_key_exists( $key, $current ) || $current[ $key ] !== $wanted[ $key ] ) {
 				$this->sync_config();
 				break;
 			}
+		}
+		if ( array_key_exists( 'login_cookie', $current ) ) {
+			$this->sync_config(); // Never kept: the guard needs no cookie name.
 		}
 		// A bootstrap that still names an old plugin folder loads nothing: cron
 		// requests repair it too, not only wp-admin page views.
@@ -219,6 +225,29 @@ class Guard_Manager {
 		if ( ! is_file( Guard_Config::allow_file() ) ) {
 			wpcybersec()->allowlist->export_guard_file();
 		}
+		$this->drop_legacy_config();
+	}
+
+	/**
+	 * Removes config.php and allow.php of versions before 1.2.2, once the
+	 * bootstrap no longer names that config.php (the bootstrap only loads the
+	 * guard while the file it names exists; see config_file() in guard.php).
+	 */
+	private function drop_legacy_config() {
+		if ( ! $this->bootstrap_outdated() ) {
+			Guard_Config::remove_legacy_files();
+		}
+	}
+
+	/**
+	 * Whether the bootstrap file exists but is not what this version writes
+	 * (WordPress may not write into its folder, so it has to be replaced by hand).
+	 *
+	 * @return bool
+	 */
+	public function bootstrap_outdated() {
+		$path = $this->bootstrap_path();
+		return @is_file( $path ) && (string) @file_get_contents( $path ) !== $this->bootstrap_code(); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- local file; WP_Filesystem may ask for FTP credentials, which a scan or cron run cannot answer.
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -243,7 +272,7 @@ class Guard_Manager {
 	 * @return string Spool file.
 	 */
 	public function spool_file() {
-		return wpcybersec()->storage->spool_dir() . '/guard-uploads.jsonl';
+		return wpcybersec()->storage->spool_dir() . '/' . Storage::spool_name();
 	}
 
 	/**
@@ -321,7 +350,6 @@ class Guard_Manager {
 			'exec_filenames'       => self::lower_list( $settings->get( 'exec_filenames', array() ) ),
 			'home_path'            => untrailingslashit( wp_normalize_path( $home_path ) ),
 			'home_paths'           => Network::active() ? $home_paths : array(),
-			'login_cookie'         => defined( 'LOGGED_IN_COOKIE' ) ? (string) LOGGED_IN_COOKIE : '',
 			'message'              => __( 'This upload is waiting for administrator approval (Qartvelo Guard). After approval, send it again and it will go through.', 'qartvelo-guard' ),
 			'message_refused'      => __( 'This upload was refused because it could not be checked (Qartvelo Guard). Please contact the site administrator.', 'qartvelo-guard' ),
 			'root'                 => trailingslashit( wp_normalize_path( $root ? $root : Paths::wp_root() ) ),
@@ -669,9 +697,9 @@ class Guard_Manager {
 	 * Whether a bootstrap is one this plugin wrote earlier for another data
 	 * folder (left by an uninstall, or written before the data folder moved).
 	 * Only the exact template counts, and only with paths that cannot run
-	 * other code: this plugin's guard.php, a guard/config.php in a wpcybersec
-	 * data folder that is missing or holds only data, and no chained prepend
-	 * file other than the one the administrator approved.
+	 * other code: this plugin's guard.php, a config in the guard folder of a
+	 * data folder of this plugin (guard.php never runs it, it only reads JSON),
+	 * and no chained prepend file other than the one the administrator approved.
 	 *
 	 * @param string $code File content.
 	 * @return bool
@@ -699,49 +727,7 @@ class Guard_Manager {
 		$name = basename( $data );
 		$own  = preg_match( '/^wpcybersec(?:$|-)/', $name ) || preg_match( '/^' . preg_quote( Storage::UPLOADS_FOLDER, '/' ) . '(?:$|-)/', $name )
 			|| ( preg_match( '/^[a-z0-9]{32}$/', $name ) && Storage::UPLOADS_FOLDER === basename( dirname( $data ) ) );
-		if ( 'config.php' !== basename( $config ) || 'guard' !== basename( dirname( $config ) ) || ! $own ) {
-			return false;
-		}
-		if ( ! Storage::path_allowed( $config ) ) {
-			return false;
-		}
-		return ! @file_exists( $config ) || self::config_is_data( $config ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-	}
-
-	/**
-	 * Whether a guard config file is only "return array( ... );" with plain
-	 * values, as Guard_Config::write() creates it (guard.php includes it, so
-	 * anything else could run code).
-	 *
-	 * @param string $file Config file.
-	 * @return bool
-	 */
-	public static function config_is_data( $file ) {
-		$size = @filesize( $file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-		if ( false === $size || $size > 262144 || ! function_exists( 'token_get_all' ) ) {
-			return false;
-		}
-		$code = (string) @file_get_contents( $file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-		$ok   = array( T_OPEN_TAG, T_WHITESPACE, T_COMMENT, T_DOC_COMMENT, T_RETURN, T_ARRAY, T_CONSTANT_ENCAPSED_STRING, T_LNUMBER, T_DNUMBER, T_DOUBLE_ARROW );
-		$seen = false;
-		foreach ( token_get_all( $code ) as $token ) {
-			if ( is_array( $token ) ) {
-				if ( T_RETURN === $token[0] ) {
-					$seen = true;
-				}
-				if ( in_array( $token[0], $ok, true ) ) {
-					continue;
-				}
-				if ( T_STRING === $token[0] && in_array( strtolower( $token[1] ), array( 'true', 'false', 'null' ), true ) ) {
-					continue;
-				}
-				return false;
-			}
-			if ( ! in_array( $token, array( '(', ')', ',', ';', '-', '[', ']' ), true ) ) {
-				return false;
-			}
-		}
-		return $seen;
+		return $own && 'guard' === basename( dirname( $config ) ) && (bool) preg_match( '/^config(?:\.php|-[a-z0-9]{20}\.json)$/', basename( $config ) );
 	}
 
 	/**
@@ -998,6 +984,7 @@ class Guard_Manager {
 			'pending_spool'       => $this->spool_count(),
 			'config_file'         => Guard_Config::file(),
 			'config_exists'       => is_file( Guard_Config::file() ),
+			'bootstrap_outdated'  => $installed && $this->bootstrap_outdated(),
 			'user_ini'            => array(
 				'filename'  => $ini_name,
 				'path'      => $ini_path,
@@ -1620,14 +1607,14 @@ class Guard_Manager {
 	 * @return string Lines taken out of the spool and being imported.
 	 */
 	private function work_file() {
-		return wpcybersec()->storage->spool_dir() . '/guard-uploads.work.jsonl';
+		return wpcybersec()->storage->spool_dir() . '/guard-' . Storage::name_token() . '.work.jsonl';
 	}
 
 	/**
 	 * @return string Import position in the work file: { offset, tries }.
 	 */
 	private function pos_file() {
-		return wpcybersec()->storage->spool_dir() . '/guard-uploads.work.pos';
+		return wpcybersec()->storage->spool_dir() . '/guard-' . Storage::name_token() . '.work.pos';
 	}
 
 	/**
